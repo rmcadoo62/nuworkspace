@@ -287,10 +287,16 @@ async function purNewRequest(prefill) {
   document.getElementById('purModal').classList.add('open');
 }
 
-function purCloseWindow() {
+// Closing with unsaved edits asks first (Nov 24: Scott typed in quoted prices,
+// closed the window, and they were gone). force = close without asking.
+function purCloseWindow(force) {
+  const w = _purWin;
+  if (!force && w && w.editing && w.dirty &&
+      !confirm(`You have unsaved changes on ${w.po.pr_number || 'this request'}.\n\nClose without saving them?\n(Cancel to go back and click Save.)`)) return;
   document.getElementById('purModal')?.classList.remove('open');
   _purWin = null;
 }
+function _purDirty() { if (_purWin) _purWin.dirty = true; }
 
 function _purIsRequester() { const me = pMe(); return !!(me && _purWin && _purWin.po.requester_id === me.id); }
 function _purCanEdit() {
@@ -326,7 +332,7 @@ function renderPurchaseWindow() {
   const limit = Number(requester?.purchaseLimit || 0);
 
   // progress strip
-  const steps = [['draft', 'Draft'], ['quote', 'Quote in'], ['pending_approval', 'Waiting for approval'],
+  const steps = [['draft', 'Draft'], ['quote', 'Waiting on quote'], ['pending_approval', 'Waiting for approval'],
     ['approved', 'Approved · PO#'], ['ordered', 'Ordered'], ['received', 'Received'], ['closed', 'Billed · Closed']];
   const order = { draft: 0, rejected: 0, awaiting_quote: 1, pending_approval: 2, approved: 3, ordered: 4, received: 5, closed: 6, cancelled: -1 };
   const at = order[po.status] ?? 0;
@@ -346,6 +352,9 @@ function renderPurchaseWindow() {
   } else if (po.status === 'approved') {
     banner = `<div class="pur-banner good"><strong>${pEsc(po.po_number)} is approved</strong>${po.auto_approved ? ` (auto — under ${pEsc(pFirst(po.requester_id))}'s limit)` : ` by ${pEsc(pEmpName(po.approved_by))}`}.
       Print or email the PO to the vendor, then mark it sent.</div>`;
+  } else if (ed && po.status === 'awaiting_quote') {
+    banner = `<div class="pur-banner info"><strong>Waiting on the vendor's quote.</strong> When it comes in, type the quoted price on every line
+      (Price basis: Quoted) and the vendor quote #, then click <strong>Save</strong> — or <strong>Submit</strong> to send it on.</div>`;
   } else if (ed && po.status !== 'awaiting_quote' && requester) {
     banner = `<div class="pur-banner info">${pEsc(po.requester_id === me?.id ? 'Your' : pFirst(po.requester_id) + '\'s')} limit is ${pMoney(limit)}.
       ${limit > 0 ? 'At or under it, this is approved straight away and gets a PO number.' : ''} Over it, it goes to
@@ -397,8 +406,8 @@ function renderPurchaseWindow() {
       <td><select class="f-input pur-in" aria-label="Line ${i + 1} type" onchange="_purLine(${i},'line_type_id',this.value||null)">${typeOpts(l.line_type_id)}</select></td>
       <td><input class="f-input pur-in" aria-label="Line ${i + 1} description" value="${pEsc(l.description || '')}" oninput="_purLine(${i},'description',this.value)" placeholder="What is it?" />
         ${l.loa_asset_id ? `<div class="pur-dim">LOA asset ${pEsc(l.loa_asset_id)}</div>` : ''}</td>
-      <td><input class="f-input pur-in num" aria-label="Line ${i + 1} quantity" type="number" min="0.001" step="1" value="${pEsc(l.qty ?? 1)}" oninput="_purLine(${i},'qty',this.value)" style="width:70px" /></td>
-      <td><input class="f-input pur-in num" aria-label="Line ${i + 1} unit price" type="number" min="0" step="0.01" value="${l.unit_price == null ? '' : pEsc(l.unit_price)}" oninput="_purLine(${i},'unit_price',this.value)" placeholder="?" style="width:100px" /></td>
+      <td><input class="f-input pur-in num" aria-label="Line ${i + 1} quantity" type="text" inputmode="decimal" autocomplete="off" value="${pEsc(l.qty ?? 1)}" onfocus="this.select()" oninput="_purLine(${i},'qty',this.value)" style="width:70px" /></td>
+      <td><input class="f-input pur-in num" aria-label="Line ${i + 1} unit price" type="text" inputmode="decimal" autocomplete="off" value="${l.unit_price == null ? '' : pEsc(l.unit_price)}" onfocus="this.select()" oninput="_purLine(${i},'unit_price',this.value)" placeholder="?" style="width:100px" /></td>
       <td><select class="f-input pur-in" aria-label="Line ${i + 1} price basis" onchange="_purLine(${i},'price_basis',this.value)">${Object.entries(PUR_BASIS)
         .map(([k, lab]) => `<option value="${k}" ${l.price_basis === k ? 'selected' : ''}>${lab}</option>`).join('')}</select></td>
       <td class="num" id="purAmt${i}">${l.unit_price == null || l.unit_price === '' ? '—' : pNum(amt)}</td>
@@ -503,7 +512,7 @@ function _purButtons() {
     // Ship-first / price-later: a saved request with LOA items can make its packing list now.
     if (po.id && w.lines.some(l => l.loa_asset_id) && typeof plCreate === 'function') b.push(btn('Packing list', 'purPackingList()'));
     b.push('<span style="flex:1"></span>');
-    b.push(btn('Save draft', 'purSave()'));
+    b.push(btn('Save', 'purSave()'));
     if (po.status !== 'awaiting_quote') b.push(btn('Waiting on a quote', 'purSave(\'awaiting_quote\')'));
     b.push(btn('Submit', 'purSubmit()', 'btn-primary'));
     return b.join('');
@@ -545,7 +554,7 @@ function _purButtons() {
 }
 
 // ---------- editing ----------
-function _purSet(k, v) { if (_purWin) _purWin.po[k] = v; }
+function _purSet(k, v) { if (_purWin) { _purWin.po[k] = v; _purWin.dirty = true; } }
 function _purVendorChanged() {
   const v = pVendor(_purWin.po.vendor_id);
   _purWin.po.pricing = v ? (v.pricing || 'quote_required') : null;
@@ -553,12 +562,19 @@ function _purVendorChanged() {
 function _purPickJob(name) {
   const p = (typeof projects !== 'undefined' ? projects : []).find(x => x.name === name);
   _purWin.po.project_id = p ? p.id : null;
+  _purWin.dirty = true;
   if (!p && name) pToast('Pick the job from the list');
 }
 function _purLine(i, k, v) {
   const l = _purWin.lines[i];
   if (!l) return;
-  if (k === 'qty' || k === 'unit_price') v = v === '' ? null : Number(v);
+  _purWin.dirty = true;
+  if (k === 'qty' || k === 'unit_price') {
+    const t = String(v ?? '').replace(/[$,\s]/g, '');
+    if (t === '') v = null;
+    else if (isNaN(Number(t))) return;   // half-typed or not a number — keep the last good value
+    else v = Number(t);
+  }
   l[k] = v;
   if (k === 'line_type_id' || k === 'price_basis') { renderPurchaseWindow(); return; }
   const amt = document.getElementById('purAmt' + i);
@@ -568,12 +584,14 @@ function _purLine(i, k, v) {
 }
 function _purAddLine() {
   const prev = _purWin.lines[_purWin.lines.length - 1];
+  _purWin.dirty = true;
   _purWin.lines.push({ _tmp: 1, line_type_id: prev?.line_type_id || null, description: '', qty: 1, unit_price: null, price_basis: 'estimate' });
   renderPurchaseWindow();
 }
 function _purRemoveLine(i) {
   const l = _purWin.lines[i];
   if (l?.id) _purWin.removed.add(l.id);
+  _purWin.dirty = true;
   _purWin.lines.splice(i, 1);
   renderPurchaseWindow();
 }
@@ -661,7 +679,7 @@ async function _purReload(id) {
     sb.from('purchase_order_lines').select('*').eq('purchase_order_id', id).order('line_no'),
   ]);
   if (!h.error && h.data && _purWin) {
-    _purWin.po = h.data; _purWin.lines = l.data || []; _purWin.removed = new Set();
+    _purWin.po = h.data; _purWin.lines = l.data || []; _purWin.removed = new Set(); _purWin.dirty = false;
     _purWin.editing = _purCanEdit();
     renderPurchaseWindow();
   }
@@ -762,7 +780,7 @@ async function purDeleteDraft() {
   if (!confirm(`Delete draft ${po.pr_number}? This can't be undone.`)) return;
   const { error } = await sb.from('purchase_orders').delete().eq('id', po.id);
   if (error) { pErr('Could not delete', error); return; }
-  purCloseWindow();
+  purCloseWindow(true);
   _purRefreshLists();
   pToast('Draft deleted');
 }
@@ -851,6 +869,7 @@ async function purPackingList() {
   if (!w || typeof plCreate !== 'function') return;
   const assetLines = w.lines.filter(l => l.loa_asset_id);
   if (!assetLines.length) { pToast('No LOA items on this request'); return; }
+  if (w.editing && w.dirty && !(await purSave(null, true))) return;
   const assets = typeof loaAssets !== 'undefined' ? loaAssets : [];
   const lines = assetLines.map(l => {
     const a = assets.find(x => x.asset_id === l.loa_asset_id);
@@ -863,7 +882,7 @@ async function purPackingList() {
     { source: 'loa', po_pr_number: pNo(w.po), purchase_order_id: w.po.id, project_id: w.po.charge_to === 'job' ? w.po.project_id : null });
   if (!pl) return;
   pToast('✓ ' + pl.pl_number + ' created for ' + pNo(w.po));
-  purCloseWindow();
+  purCloseWindow(true);
   if (typeof openPackingList === 'function') openPackingList(pl.id);
 }
 
@@ -1048,8 +1067,8 @@ async function purConfirmLoaGroups() {
   if (typeof _loaSelected !== 'undefined') { _loaSelected.clear(); if (typeof renderLoaPanel === 'function') renderLoaPanel(); }
   refreshMyPurchasesBadge();
   if (made.length === 1) { await openPurchaseWindow(made[0].id); pToast('✓ ' + made[0].pr_number + ' created'); }
-  else if (made.length > 1) { purCloseWindow(); pToast('✓ Created ' + made.map(p => p.pr_number).join(', ')); openMyPurchasesPanel(); }
-  else purCloseWindow();
+  else if (made.length > 1) { purCloseWindow(true); pToast('✓ Created ' + made.map(p => p.pr_number).join(', ')); openMyPurchasesPanel(); }
+  else purCloseWindow(true);
 }
 
 // ---------- Print PO / RFQ ----------
