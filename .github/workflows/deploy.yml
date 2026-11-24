@@ -7,6 +7,14 @@
 #   - ?v=<commit> on every js/ and css/ link in index.html, so a normal
 #     reload after a deploy picks up the new files (no Ctrl+F5 needed)
 #
+# Nov 24, 2026: split into two jobs (build, then deploy). With the upload and
+# the deploy in one job, deploy-pages sometimes looks for the uploaded files a
+# fraction of a second too early and fails with 'No artifacts named
+# "github-pages" were found' (actions/deploy-pages issue #451). Uploading in an
+# earlier job fixes the timing. Upload and deploy actions moved to matching v5.
+# Note: re-running a failed run of the OLD one-job layout always fails
+# ("Multiple artifacts named github-pages"); use Run workflow instead.
+#
 # One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
 
 name: Deploy Workspace
@@ -27,12 +35,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -52,11 +57,19 @@ jobs:
 
       - uses: actions/configure-pages@v5
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: .
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         with:
           timeout: 300000     # give up after 5 minutes instead of 10
