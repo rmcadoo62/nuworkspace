@@ -346,6 +346,15 @@ async function submitTimesheet() {
     await autoApproveProxyTimesheet();
     return;
   }
+  // Viewing someone else's (digital) timesheet — Edit & Approve, View, or the
+  // week arrows from either. Everything below submits currentEmployee's OWN
+  // week, so a click here used to submit the approver's timesheet and leave
+  // the employee's untouched. The button is hidden in this mode now; this is
+  // the backstop.
+  if (proxyEmployee && currentEmployee && proxyEmployee.id !== currentEmployee.id) {
+    toast('\u26A0 This is ' + proxyEmployee.name + "'s timesheet \u2014 use \u2713 Save & Approve");
+    return;
+  }
   // Build key using currentEmployee only — never proxy — this is the employee's own submit
   // Use the pinned week the grid actually rendered, NOT a freshly recomputed offset —
   // recomputing getWeekKey(tsWeekOffset) at submit time submits the wrong week if the
@@ -1283,102 +1292,67 @@ async function editAndApprove(wsId, empId, weekKey) {
     }
   } catch(e) { console.warn('editAndApprove reload error:', e); }
 
-  // Store wsId for the Save & Approve button
+  // Unlock token for isWeekLocked() — lets the approver edit this exact week
+  // even if it is submitted or approved. The Save & Approve button itself is
+  // rendered by renderTimesheet() whenever an approver is on a report's week.
   window._editApproveWsId = wsId;
-  window._editApproveEmpId = empId;
-  window._editApproveWeekKey = weekKey;
 
   renderTimesheet();
-
-  // Inject Save & Approve button into the status bar
-  setTimeout(() => {
-    const key = empId + '|' + weekKey;
-    const badgeId = 'ts-status-badge-' + key.replace(/[^a-z0-9]/gi,'-');
-    const badgeEl = document.getElementById(badgeId);
-    if (badgeEl) {
-      badgeEl.insertAdjacentHTML('afterend',
-        '<button class="ts-add-row-btn" style="background:var(--green);margin-left:8px" onclick="saveAndApproveForEmployee()">&#x2713; Save &amp; Approve</button>'
-      );
-    }
-  }, 100);
 }
 
 async function saveAndApproveForEmployee() {
-  const wsId    = window._editApproveWsId;
-  const empId   = window._editApproveEmpId;
-  const weekKey = window._editApproveWeekKey;
-  if (!wsId || !empId || !weekKey || !sb) return;
+  // Acts on the employee and week actually on screen — not the week Edit &
+  // Approve was opened on, so the week arrows can't make it approve the wrong
+  // week. Works whether or not the employee ever submitted (no
+  // timesheet_weeks row yet → one is created as approved).
+  const emp = proxyEmployee;
+  const weekKey = tsRenderedWeekStart;
+  if (!emp || !weekKey || !sb || !currentEmployee) return;
+  if (emp.id === currentEmployee.id) return;
+  if (typeof _timesheetApproveeIds === 'function' && !_timesheetApproveeIds().includes(emp.id)) {
+    toast('⚠ You are not the approver for ' + emp.name);
+    return;
+  }
 
-  const key = empId + '|' + weekKey;
+  const key = emp.id + '|' + weekKey;
+  if (typeof _tsAutoSaveTimers !== 'undefined' && _tsAutoSaveTimers[key]) {
+    clearTimeout(_tsAutoSaveTimers[key]);
+    delete _tsAutoSaveTimers[key];
+  }
   toast('Saving…');
 
-  // Delete existing entries and insert corrected ones
-  const { error: saDelErr } = await sb.from('timesheet_entries').delete().eq('employee_id', empId).eq('week_start', weekKey);
-  if (saDelErr) {
-    console.error('[saveAndApprove] DELETE failed:', saDelErr);
-    toast('⚠ Delete failed — aborting: ' + (saDelErr.message||''));
+  // Same save path as the grid's own Save (keeps comments, dedupes rows,
+  // syncs project hours). It toasts and throws on any failed row — don't
+  // approve a broken timesheet.
+  try {
+    await saveTsWeekToSupabase(key);
+  } catch (e) {
+    console.warn('[saveAndApprove] save failed, approval aborted:', e?.message || e);
     return;
   }
 
-  const saFailed = [];
-
-  const rows = tsData[key] || [];
-  for (const row of rows) {
-    if (row.isOverhead) continue; // overhead handled below
-    if (!Object.values(row.hours).some(h=>h>0)) continue;
-    const saPayload = {
-      week_start: weekKey,
-      project_id: row.projId || null,
-      task_name: row.taskName || '',
-      task_id: row.taskId || null,
-      hours_json: JSON.stringify(row.hours),
-      employee_id: empId,
-      is_overhead: false,
-      overhead_cat: null,
-    };
-    const { error: saErr } = await sb.from('timesheet_entries')
-      .upsert(saPayload, { onConflict: 'week_start,employee_id,task_id,project_id' });
-    if (saErr) {
-      console.error('[saveAndApprove] UPSERT project-row failed:', { payload: saPayload, error: saErr });
-      saFailed.push({ kind:'project', payload: saPayload, error: saErr });
-    }
+  const existing = Object.values(tsWeekStatuses).find(s => s.weekKey === weekKey && s.employeeId === emp.id);
+  let wkErr;
+  if (existing) {
+    ({ error: wkErr } = await sb.from('timesheet_weeks').update({
+      status: 'approved',
+      approved_by: currentEmployee.id,
+      rejection_note: null,
+    }).eq('id', existing.id));
+  } else {
+    ({ error: wkErr } = await sb.from('timesheet_weeks').insert({
+      week_key: weekKey, week_start: weekKey,
+      employee_id: emp.id, employee_name: emp.name,
+      submitted_by: currentEmployee.id,
+      approver_id: emp.approverId || currentEmployee.id,
+      approved_by: currentEmployee.id,
+      status: 'approved', rejection_note: null,
+    }));
   }
-  const ohData = tsData['oh_' + key] || {};
-  for (const cat of OVERHEAD_CATS) {
-    const hours = ohData[cat] || {};
-    if (!Object.values(hours).some(h=>h>0)) continue;
-    const saOhPayload = {
-      week_start: weekKey, project_id: null,
-      task_name: '⬡ ' + cat, hours_json: JSON.stringify(hours),
-      employee_id: empId, is_overhead: true, overhead_cat: cat,
-    };
-    const { error: saOhErr } = await sb.from('timesheet_entries').insert(saOhPayload);
-    if (saOhErr) {
-      console.error('[saveAndApprove] INSERT overhead-row failed:', { payload: saOhPayload, error: saOhErr });
-      saFailed.push({ kind:'overhead', payload: saOhPayload, error: saOhErr });
-    }
-  }
-
-  // Don't approve a broken timesheet — surface the errors and bail.
-  if (saFailed.length > 0) {
-    const first = saFailed[0];
-    const code = first.error?.code || '';
-    const msg  = first.error?.message || 'unknown error';
-    toast('⚠ ' + saFailed.length + ' row(s) did NOT save — approval aborted · ' + code + ' ' + msg);
+  if (wkErr) {
+    console.error('[saveAndApprove] timesheet_weeks write failed:', wkErr);
+    toast('⚠ Hours saved, but approval failed: ' + (wkErr.message || 'unknown error'));
     return;
-  }
-
-  // Mark as approved
-  await sb.from('timesheet_weeks').update({
-    status: 'approved',
-    approved_by: currentEmployee ? currentEmployee.id : null,
-    rejection_note: null,
-  }).eq('id', wsId);
-
-  // Update local cache
-  if (tsWeekStatuses[wsId]) {
-    tsWeekStatuses[wsId].status = 'approved';
-    tsWeekStatuses[wsId].approvedBy = currentEmployee?.id || '';
   }
 
   // Clear edit state and return to approvals
@@ -1386,7 +1360,7 @@ async function saveAndApproveForEmployee() {
   proxyEmployee = null;
   tsWeekOffset = 0;
 
-  toast('\u2713 Timesheet corrected and approved');
+  toast('✓ ' + emp.name + "'s timesheet saved and approved");
   await loadTsStatuses();
   openApprovalsPanel(document.getElementById('navApprovals'));
   updateApprovalsBadge();

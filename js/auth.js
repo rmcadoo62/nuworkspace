@@ -1008,8 +1008,21 @@ function renderTimesheet() {
       ? '<button class="ts-add-row-btn" style="background:var(--green);margin-right:8px" onclick="saveTsNow(\'' + key + '\')">&#x1F4BE; Save</button>'
       : '';
 
-    const submitBtn = (currentUser && !locked)
+    // Whose week is this? Submit for Approval only ever submits the signed-in
+    // user's own week (or auto-approves a paper-TS report picked in the proxy
+    // dropdown). On anyone else's week it used to submit the APPROVER's
+    // timesheet instead, so it's replaced there by Save & Approve.
+    const _proxyOther = !!(proxyEmployee && currentEmployee && proxyEmployee.id !== currentEmployee.id);
+    const _paperProxy = _proxyOther && paperEmps.some(e => e.id === proxyEmployee.id);
+    const _canApproveProxy = _proxyOther && !_paperProxy &&
+      typeof _timesheetApproveeIds === 'function' && _timesheetApproveeIds().includes(proxyEmployee.id);
+
+    const submitBtn = (currentUser && !locked && (!_proxyOther || _paperProxy))
       ? '<button class="ts-add-row-btn" style="background:var(--blue)" onclick="submitTimesheet()">Submit for Approval</button>'
+      : '';
+
+    const approveProxyBtn = (currentUser && !locked && _canApproveProxy)
+      ? '<button class="ts-add-row-btn" style="background:var(--green)" onclick="saveAndApproveForEmployee()">&#x2713; Save &amp; Approve</button>'
       : '';
 
     // Managers/approvers can force-unlock any approved timesheet to correct errors
@@ -1022,7 +1035,7 @@ function renderTimesheet() {
     const badgeId = 'ts-status-badge-' + key.replace(/[^a-z0-9]/gi,'-');
     html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;padding-bottom:40px">';
     html += '<div id="' + badgeId + '">' + statusHTML + '</div>';
-    html += '<div>' + saveBtn + submitBtn + forceUnlockBtn + '</div>';
+    html += '<div>' + saveBtn + submitBtn + approveProxyBtn + forceUnlockBtn + '</div>';
     html += '</div>';
 
     tsWrap.insertAdjacentHTML('beforeend', html);
