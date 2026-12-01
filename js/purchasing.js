@@ -2,7 +2,8 @@
 // js/purchasing.js — Purchase Requests / Purchase Orders (Batch 4, Nov 2026)
 // ==============================================================
 // One purchase_orders record starts as a PR (PR-YYYY-NNNN) and becomes a PO
-// (PO-YYYY-NNNN, assigned by the database on approval). Design and every
+// (PO-YYYY-NNNN, assigned by the database on approval — same number as the PR
+// since Dec 1, 2026: PR-2026-0007 → PO-2026-0007; "was PR-…" only shows when they differ). Design and every
 // rule: claude/batch4-pr-po-handoff.md. Migration 2026-11-11_batch4_purchasing.sql.
 //
 // Screens
@@ -17,6 +18,12 @@
 //   approve_purchases — Approve PRs (never your own: the database refuses)
 //   view_purchases    — Accounting → Purchases (all PRs/POs)
 //   bill_purchases    — Bill & Close POs (Linda) — bill matching comes in Step 3
+//                       Also: who gets the "with Accounting" notices, and who marks a prepay PO paid.
+//
+// Prepay (Dec 1, 2026 — migration 2026-12-01b_purchasing_prepay.sql)
+//   Vendor wants money before shipping: Ordered PO → "Pay up front → Accounting"
+//   → Accounting "Mark paid…" → parts arrive → inspection as usual; on a paid PO
+//   an accepted line closes itself as "Prepaid — <note>" (database trigger).
 //
 // The database enforces the rules (numbering, no self-approval, limits,
 // priced lines before submit, locked lines after approval, auto-close). This
@@ -107,8 +114,42 @@ function pCanList() { return pCanSeeAll() || pCan('inspect_purchases'); }
 function pStatusText(po) {
   if (!po) return '';
   if (po.status === 'pending_approval') return po.approver_id ? 'Waiting for ' + (pFirst(po.approver_id) || 'approval') : 'Waiting for approval';
+  if (po.status === 'ordered' && po.paid_at) return 'Paid — awaiting delivery';
+  if (['ordered', 'received'].includes(po.status) && po.prepay && !po.paid_at) return 'Prepay — with Accounting';
+  if (po.status === 'received') return 'Received — with Accounting';
   if (po.status === 'ordered') return po.sent_at ? 'Ordered · sent ' + pDate(po.sent_at).replace(/, \d{4}$/, '') : 'Ordered';
   return PUR_STATUS[po.status]?.label || po.status;
+}
+
+// People who pay vendors (bill_purchases on their role) — the "with Accounting" notices go to them.
+function pAccountingPeople() {
+  const roles = typeof permissionRoles !== 'undefined' ? permissionRoles : [];
+  return (typeof employees !== 'undefined' ? employees : []).filter(e => e.isActive !== false && e.roleId
+    && roles.some(r => r.id === e.roleId && r.capabilities && r.capabilities.bill_purchases));
+}
+// "Linda (Accounting)" when one person pays, otherwise just "Accounting".
+function pAccountingLabel() {
+  const ppl = pAccountingPeople();
+  return ppl.length === 1 ? (ppl[0].name || '').split(' ')[0] + ' (Accounting)' : 'Accounting';
+}
+// Waiting on Accounting: accepted lines to pay on a normal PO, or an unpaid prepay PO.
+function _purToBill(po) {
+  if (!['approved', 'ordered', 'received'].includes(po.status) || po.paid_at) return false;
+  if (po.prepay) return true;
+  return po.status !== 'approved' && Number(po.accepted_lines) > 0;
+}
+// One line under the status chip: who has it now / what happens next.
+function pNextStep(po) {
+  if (!po) return '';
+  if (po.status === 'approved') return 'Next: print or email it to the vendor';
+  if (!['ordered', 'received'].includes(po.status)) return '';
+  if (po.prepay && !po.paid_at) return 'Waiting on ' + pAccountingLabel() + ' to pay the vendor';
+  if (po.paid_at) return 'Paid ' + pDate(po.paid_at).replace(/, \d{4}$/, '') + ' — inspect when it arrives';
+  if (po.status === 'received') return 'Waiting on ' + pAccountingLabel() + ' to pay and close';
+  const open = Number(po.open_lines) - Number(po.accepted_lines);
+  return Number(po.accepted_lines) > 0 && open > 0
+    ? Number(po.accepted_lines) + ' accepted (with ' + pAccountingLabel() + ') · ' + open + ' awaiting delivery / inspection'
+    : 'Awaiting delivery / inspection';
 }
 function pStatusChip(po) {
   const s = PUR_STATUS[po.status] || { cls: 'draft' };
@@ -187,7 +228,7 @@ const PUR_FILTERS = {
     ['waiting', 'Waiting for approval', po => po.status === 'pending_approval'],
     ['inspect', 'Awaiting inspection', po => ['ordered', 'received'].includes(po.status) && Number(po.open_lines) - Number(po.accepted_lines) > 0],
     ['open',    'Open POs',  po => ['approved', 'ordered', 'received'].includes(po.status)],
-    ['tobill',  'To bill',   po => ['ordered', 'received'].includes(po.status) && Number(po.accepted_lines) > 0],
+    ['tobill',  'To bill',   po => _purToBill(po)],
     ['drafts',  'Drafts & quotes', po => ['draft', 'awaiting_quote', 'rejected'].includes(po.status)],
     ['closed',  'Closed',    po => ['closed', 'cancelled'].includes(po.status)],
     ['all',     'All',       () => true],
@@ -230,12 +271,13 @@ function renderPurchasesList() {
       <thead><tr><th>PR / PO</th><th>Vendor</th>${mode === 'all' ? '<th>Requested by</th>' : ''}<th>What</th>
         <th class="num">Total</th><th>Where it stands</th><th>Updated</th></tr></thead>
       <tbody>${rows.map(po => `<tr onclick="openPurchaseWindow('${po.id}')">
-        <td class="mono"><a href="#purchase/${po.id}" onclick="event.preventDefault()">${pEsc(pNo(po))}</a>${po.po_number ? `<div class="pur-dim">was ${pEsc(po.pr_number)}</div>` : ''}</td>
+        <td class="mono"><a href="#purchase/${po.id}" onclick="event.preventDefault()">${pEsc(pNo(po))}</a>${po.po_number && po.po_number.slice(2) !== (po.pr_number || '').slice(2) ? `<div class="pur-dim">was ${pEsc(po.pr_number)}</div>` : ''}</td>
         <td>${pEsc(pVendor(po.vendor_id)?.name || '—')}</td>
         ${mode === 'all' ? `<td>${pEsc(pEmpName(po.requester_id))}</td>` : ''}
         <td>${_purWhat(po)}${po.charge_to === 'job' && po.project_id ? `<div class="pur-dim">${pEsc(pProject(po.project_id)?.name || 'Job')}</div>` : ''}</td>
         <td class="num">${Number(po.unpriced_lines) > 0 && !Number(po.total) ? '—' : pMoney(po.total)}</td>
-        <td>${pStatusChip(po)}${po.auto_approved && po.po_number ? `<div class="pur-dim">Auto-approved (under ${pEsc(pFirst(po.requester_id))}'s limit)</div>` : ''}</td>
+        <td>${pStatusChip(po)}${pNextStep(po) ? `<div class="pur-dim">${pEsc(pNextStep(po))}</div>`
+          : po.auto_approved && po.po_number ? `<div class="pur-dim">Auto-approved (under ${pEsc(pFirst(po.requester_id))}'s limit)</div>` : ''}</td>
         <td class="pur-dim">${pDate(po.updated_at)}</td>
       </tr>`).join('')}</tbody></table></div>`
       : `<div class="pur-empty">${purStore.length ? 'Nothing here.' : (mode === 'mine' ? 'You have no purchase requests yet.' : 'No purchase requests yet.')}</div>`}`;
@@ -332,14 +374,24 @@ function renderPurchaseWindow() {
   const limit = Number(requester?.purchaseLimit || 0);
 
   // progress strip
-  const steps = [['draft', 'Draft'], ['quote', 'Waiting on quote'], ['pending_approval', 'Waiting for approval'],
-    ['approved', 'Approved · PO#'], ['ordered', 'Ordered'], ['received', 'Received'], ['closed', 'Billed · Closed']];
-  const order = { draft: 0, rejected: 0, awaiting_quote: 1, pending_approval: 2, approved: 3, ordered: 4, received: 5, closed: 6, cancelled: -1 };
-  const at = order[po.status] ?? 0;
+  // Normal:  … Ordered — Received (with Accounting) — Billed · Closed
+  // Prepay:  … Ordered — With Accounting — Paid — Received · inspected — Closed
+  const acct = pAccountingLabel();
+  const head = [['draft', 'Draft'], ['quote', 'Waiting on quote'], ['pending_approval', 'Waiting for approval'],
+    ['approved', 'Approved · PO#'], ['ordered', 'Ordered']];
+  const order = { draft: 0, rejected: 0, awaiting_quote: 1, pending_approval: 2, approved: 3, ordered: 4, cancelled: -1 };
+  let steps, at;
+  if (po.prepay) {
+    steps = head.concat([['acct', 'With ' + acct], ['paid', 'Paid'], ['received', po.paid_at ? 'Awaiting delivery · inspection' : 'Received · inspected'], ['closed', 'Closed']]);
+    at = po.status === 'closed' ? 8 : ['ordered', 'received'].includes(po.status) ? (po.paid_at ? 7 : 5) : (order[po.status] ?? 0);
+  } else {
+    steps = head.concat([['received', po.status === 'received' ? 'Received — with ' + acct : 'Received'], ['closed', 'Billed · Closed']]);
+    at = po.status === 'received' ? 5 : po.status === 'closed' ? 6 : (order[po.status] ?? 0);
+  }
   const strip = po.status === 'cancelled' ? `<span class="pur-step cur">Cancelled</span>`
-    : steps.map(([k, label], i) => i < at ? `<span class="pur-step done">✓ ${label}</span>`
-      : i === at ? `<span class="pur-step cur">${po.status === 'rejected' ? 'Rejected — back to draft' : label}</span>`
-      : `<span class="pur-step">${label}</span>`).join('<span class="pur-step-sep">—</span>');
+    : steps.map(([k, label], i) => i < at ? `<span class="pur-step done">✓ ${pEsc(label)}</span>`
+      : i === at ? `<span class="pur-step cur">${po.status === 'rejected' ? 'Rejected — back to draft' : pEsc(label)}</span>`
+      : `<span class="pur-step">${pEsc(label)}</span>`).join('<span class="pur-step-sep">—</span>');
 
   // banner
   let banner = '';
@@ -352,6 +404,15 @@ function renderPurchaseWindow() {
   } else if (po.status === 'approved') {
     banner = `<div class="pur-banner good"><strong>${pEsc(po.po_number)} is approved</strong>${po.auto_approved ? ` (auto — under ${pEsc(pFirst(po.requester_id))}'s limit)` : ` by ${pEsc(pEmpName(po.approved_by))}`}.
       Print or email the PO to the vendor, then mark it sent.</div>`;
+  } else if (['ordered', 'received'].includes(po.status) && po.prepay && !po.paid_at) {
+    banner = `<div class="pur-banner warn"><strong>Prepay — with ${pEsc(acct)}.</strong> The vendor wants payment before it ships.
+      ${pCan('bill_purchases') && !pIsViewOnly() ? 'Pay it, then click <strong>Mark paid…</strong> with the check or invoice #.' : 'Nothing to inspect until the parts arrive.'}</div>`;
+  } else if (['ordered', 'received'].includes(po.status) && po.paid_at) {
+    banner = `<div class="pur-banner good"><strong>Paid ${pDate(po.paid_at)}</strong>${po.paid_by ? ' by ' + pEsc(pEmpName(po.paid_by)) : ''}${po.paid_note ? ' — ' + pEsc(po.paid_note) : ''}.
+      Waiting on delivery. Inspect each line when it arrives; accepted lines close on their own.</div>`;
+  } else if (po.status === 'received') {
+    banner = `<div class="pur-banner info"><strong>Everything is accepted — it's with ${pEsc(acct)}.</strong>
+      Accounting pays the vendor's bill and closes the lines (Close PO… with the invoice #).</div>`;
   } else if (ed && po.status === 'awaiting_quote') {
     banner = `<div class="pur-banner info"><strong>Waiting on the vendor's quote.</strong> When it comes in, type the quoted price on every line
       (Price basis: Quoted) and the vendor quote #, then click <strong>Save</strong> — or <strong>Submit</strong> to send it on.</div>`;
@@ -439,11 +500,11 @@ function renderPurchaseWindow() {
     <div class="pur-two">
       <div class="field">
         <label class="field-label" for="purNotes">Notes for the vendor (print on the PO)</label>
-        ${ed ? `<textarea class="f-input" id="purNotes" rows="3" oninput="_purSet('notes', this.value)">${pEsc(po.notes || '')}</textarea>`
+        ${ed ? `<textarea class="f-input pur-grow" id="purNotes" rows="3" oninput="_purSet('notes', this.value); _purGrow(this)">${pEsc(po.notes || '')}</textarea>`
              : `<div class="pur-notes">${pEsc(po.notes || '—')}</div>`}
         ${_purHasCal() ? `<div class="pur-dim" style="margin-top:4px">ⓘ This PO has calibration lines, so the EMC-WI-004 calibration instruction prints automatically.</div>` : ''}
         <label class="field-label" for="purInternal" style="margin-top:10px">Internal notes (never print)</label>
-        ${ed ? `<textarea class="f-input" id="purInternal" rows="2" oninput="_purSet('internal_notes', this.value)">${pEsc(po.internal_notes || '')}</textarea>`
+        ${ed ? `<textarea class="f-input pur-grow" id="purInternal" rows="3" oninput="_purSet('internal_notes', this.value); _purGrow(this)">${pEsc(po.internal_notes || '')}</textarea>`
              : `<div class="pur-notes">${pEsc(po.internal_notes || '—')}</div>`}
       </div>
       <div class="field"><div class="field-label">Attachments</div>
@@ -457,7 +518,9 @@ function renderPurchaseWindow() {
   if (po.rejected_at) hist.push([po.rejected_at, `Rejected by ${pEmpName(po.rejected_by)}: ${pEsc(po.reject_reason || '')}`]);
   if (po.approved_at) hist.push([po.approved_at, po.auto_approved ? `Auto-approved → ${pEsc(po.po_number)}` : `Approved by ${pEmpName(po.approved_by)} → ${pEsc(po.po_number)}`]);
   if (po.sent_at) hist.push([po.sent_at, `Sent to vendor${po.sent_method ? ' (' + (po.sent_method === 'email' ? 'emailed' : 'printed') + ')' : ''}${po.sent_by ? ' by ' + pEmpName(po.sent_by) : ''}`]);
-  if (po.received_at) hist.push([po.received_at, 'All lines received']);
+  if (po.prepay_requested_at) hist.push([po.prepay_requested_at, `Sent to Accounting as prepay${po.prepay_requested_by ? ' by ' + pEmpName(po.prepay_requested_by) : ''}`]);
+  if (po.paid_at) hist.push([po.paid_at, `Paid${po.paid_by ? ' by ' + pEmpName(po.paid_by) : ''}${po.paid_note ? ' — ' + pEsc(po.paid_note) : ''}`]);
+  if (po.received_at) hist.push([po.received_at, 'All lines received' + (po.paid_at ? '' : ' — sent to Accounting')]);
   if (po.cancelled_at) hist.push([po.cancelled_at, `Cancelled by ${pEmpName(po.cancelled_by)}${po.cancel_reason ? ': ' + pEsc(po.cancel_reason) : ''}`]);
   if (po.closed_at) hist.push([po.closed_at, 'Closed']);
   hist.sort((a, b) => new Date(a[0]) - new Date(b[0]));
@@ -483,6 +546,14 @@ function renderPurchaseWindow() {
     <div class="modal-footer pur-foot">${_purButtons()}</div>`;
 
   if (po.id && typeof attMount === 'function') attMount('purchase_order', po.id, 'purAtt', { canAdd: !pIsViewOnly() });
+  el.querySelectorAll('textarea.pur-grow').forEach(_purGrow);
+}
+
+// Notes boxes grow with what's typed (Nov 28: stepped pricing notes didn't fit in 2 rows).
+function _purGrow(t) {
+  if (!t) return;
+  t.style.height = 'auto';
+  t.style.height = Math.min(t.scrollHeight + 2, 320) + 'px';
 }
 
 // Line state: Open → (incoming inspection) Accepted → (billed in Peachtree) Closed.
@@ -542,6 +613,10 @@ function _purButtons() {
     if (_purCanWork() && typeof plCreate === 'function' && w.lines.some(l => l.loa_asset_id)) b.push(btn('Packing list', 'purPackingList()'));
     b.push('<span style="flex:1"></span>');
     b.push(btn('Print PO', 'purPrint()'));
+    if (po.status === 'ordered' && !po.prepay && _purCanWork() && !w.lines.some(l => l.status !== 'open'))
+      b.push(btn('Pay up front → Accounting', 'purRequestPrepay()'));
+    if (po.prepay && !po.paid_at && pCan('bill_purchases') && !pIsViewOnly())
+      b.push(btn('Mark paid…', 'purMarkPaid()', 'btn-primary'));
     return b.join('');
   }
   if (['draft', 'awaiting_quote', 'rejected'].includes(po.status) && w.lines.some(l => l.loa_asset_id) && _purCanWork() && typeof plCreate === 'function') {
@@ -795,13 +870,59 @@ async function purMarkSent(method) {
 }
 
 async function _purAfterReceive(id) {
-  const { data } = await sb.from('purchase_order_lines').select('status').eq('purchase_order_id', id);
-  const st = _purWin?.po?.status;
-  if (st === 'ordered' && data && data.length && data.every(l => l.status !== 'open')) {
+  // Read the PO fresh: on a paid prepay PO the database may already have closed it.
+  const [{ data }, { data: po }] = await Promise.all([
+    sb.from('purchase_order_lines').select('status').eq('purchase_order_id', id),
+    sb.from('purchase_orders').select('id,status,po_number,pr_number,vendor_id,requester_id,paid_at,prepay').eq('id', id).maybeSingle(),
+  ]);
+  if (po && po.status === 'ordered' && data && data.length && data.every(l => l.status !== 'open')) {
     const { error } = await sb.from('purchase_orders').update({ status: 'received' }).eq('id', id);
     if (error) pErr('Could not mark received', error);
+    else if (!po.paid_at && data.some(l => l.status === 'received')) {
+      // Hand-off: everything accepted → Accounting pays and closes.
+      const total = _purTotal();
+      await purNotifyAccounting(`📦 ${pNo(po)} received and inspected — ${pVendor(po.vendor_id)?.name || ''} ${pMoney(total)} is ready to pay`, id,
+        { subject: `${pNo(po)} is ready to pay`, lines: [`${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''}, ${pMoney(total)}.`,
+          'Every line passed incoming inspection. Pay the bill, then close the PO in Workspace with the invoice #.'] });
+    }
   }
   await _purReload(id);
+}
+
+// Vendor wants money before it ships: send the Ordered PO to Accounting without receiving anything.
+async function purRequestPrepay() {
+  const w = _purWin, me = pMe();
+  if (!w || !_purCanWork()) return;
+  const po = w.po;
+  if (!confirm(`${pNo(po)}: the vendor wants payment before it ships?\n\nThis sends it to ${pAccountingLabel()} to pay now. `
+    + `Don't accept any lines until the parts actually arrive — inspect them then as usual.`)) return;
+  const { error } = await sb.from('purchase_orders').update({ prepay: true, prepay_requested_by: me?.id || null }).eq('id', po.id);
+  if (error) { pErr('Could not send it to Accounting', error); return; }
+  const total = po.total ?? _purTotal();
+  await purNotifyAccounting(`💳 Prepay: ${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''} ${pMoney(total)} needs paying before it ships`, po.id,
+    { subject: `Prepay needed: ${pNo(po)}`, lines: [`${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''}, ${pMoney(total)}.`,
+      `${me?.name || 'Purchasing'} says the vendor wants payment up front. Pay it, then open the PO and click Mark paid with the check or invoice #.`] });
+  await _purReload(po.id);
+  pToast('✓ ' + pNo(po) + ' sent to Accounting as prepay');
+}
+
+// Accounting: record the prepayment. Accepted lines (if any) close as prepaid in the database.
+async function purMarkPaid() {
+  const w = _purWin, me = pMe();
+  if (!w || !pCan('bill_purchases') || pIsViewOnly()) return;
+  const po = w.po;
+  const note = (prompt(`${pNo(po)} — paid in Peachtree? Add the check or invoice #.`, 'Paid in Peachtree, check ') || '').trim();
+  if (!note || note === 'Paid in Peachtree, check') return;
+  const { error } = await sb.from('purchase_orders').update({ paid_at: new Date().toISOString(), paid_by: me?.id || null, paid_note: note }).eq('id', po.id);
+  if (error) { pErr('Could not mark it paid', error); return; }
+  const who = [po.requester_id, po.prepay_requested_by].filter((x, i, a) => x && a.indexOf(x) === i);
+  for (const id of who) {
+    await purNotify(id, `✓ ${pNo(po)} is paid (${note}) — the vendor can ship. Inspect it when it arrives.`, po.id,
+      { subject: `${pNo(po)} is paid`, lines: [`${me?.name || 'Accounting'} paid ${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''}.`, note,
+        'Inspect the lines when the parts arrive; they close on their own.'] });
+  }
+  await _purReload(po.id);
+  pToast('✓ ' + pNo(po) + ' marked paid');
 }
 async function purReceiveLine(i) {
   const l = _purWin?.lines[i], me = pMe();
@@ -906,6 +1027,11 @@ async function purNotify(empId, text, poId, email) {
       });
     } catch (e) { console.warn('[purchasing] email notice failed', e); }
   }
+}
+
+// Everyone who pays vendors (bill_purchases), bell + email.
+async function purNotifyAccounting(text, poId, email) {
+  for (const e of pAccountingPeople()) await purNotify(e.id, text, poId, email);
 }
 
 // ---------- Approvals → Purchase Requests tab ----------
@@ -1145,8 +1271,8 @@ ${isRfq ? '' : `<div class="sig"><span>Authorized Signature</span><span class="l
 // ---------- globals for inline handlers / router ----------
 Object.assign(window, {
   openMyPurchasesPanel, openPurchasesPanel, openPurchaseWindow, purNewRequest, purCloseWindow, renderPurchasesList,
-  _purSetFilter, _purSet, _purVendorChanged, _purPickJob, _purLine, _purAddLine, _purRemoveLine, purProposeVendor,
+  _purSetFilter, _purSet, _purGrow, _purVendorChanged, _purPickJob, _purLine, _purAddLine, _purRemoveLine, purProposeVendor,
   purSave, purSubmit, purApprove, purReject, purRecall, purCancel, purDeleteDraft, purMarkSent, purClosePo, purInspectNote, purReceiveLine,
-  purReceiveAll, purCloseLine, purPackingList, purPrint, renderApprovalsPurchasesTab, purPendingApprovalCount,
+  purReceiveAll, purCloseLine, purPackingList, purRequestPrepay, purMarkPaid, purPrint, renderApprovalsPurchasesTab, purPendingApprovalCount,
   _purQuick, refreshMyPurchasesBadge, purFromLoaSelection, purConfirmLoaGroups, _renderPurLoaConfirm,
 });
