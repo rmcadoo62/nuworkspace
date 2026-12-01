@@ -17,6 +17,7 @@ function mapArticle(r) {
   const derived = r.shipped_date ? 'shipped' : 'in_house';
   return {
     _id: r.id, projId: r.project_id,
+    receiptId: r.receipt_id || null,
     clientId: r.client_id||null,
     clientName: r.client_name||'',
     desc: r.description||'',
@@ -45,11 +46,6 @@ function openShippingPanel(el) {
 function renderShippingGlobal() {
   const el = document.getElementById('shippingGlobalBody');
   if (!el) return;
-  // Packing Lists tab (packing.js) shares this panel.
-  if (typeof _plTab !== 'undefined' && _plTab === 'lists' && typeof renderPackingListsTab === 'function') {
-    renderPackingListsTab();
-    return;
-  }
   const fmt = d => d ? new Date(d+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—';
 
   // Determine archive cutoff: shipped 30+ days ago.
@@ -96,7 +92,8 @@ function renderShippingGlobal() {
         return `<tr style="border-bottom:1px solid var(--border);${rowStyle}"
           onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
           <td style="padding:10px 14px">${statusBadge(a)}</td>
-          <td style="padding:10px 14px;font-size:13.5px;font-weight:500;color:var(--text)">${a.desc}</td>
+          <td style="padding:10px 14px;font-size:13.5px;font-weight:500;color:var(--text)">${a.desc}${(() => { const n = a.receiptId ? articleStore.filter(x => x.receiptId === a.receiptId).length : 0;
+            return n > 1 ? ` <span title="Received together on one receipt" style="font-size:10px;font-weight:600;color:var(--muted);border:1px solid var(--border);border-radius:8px;padding:1px 6px;margin-left:4px">1 of ${n}</span>` : ''; })()}</td>
           <td style="padding:10px 14px;font-size:12px;">${proj ? `<span onclick="navToProject('${a.projId}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${proj.emoji} ${proj.name}</span>` : '—'}</td>
           <td style="padding:10px 14px;font-size:12px;color:var(--muted)">${a.clientName || (proj ? '' : '—')}</td>
           <td style="padding:10px 14px;font-size:12px;color:var(--muted);font-family:'JetBrains Mono',monospace">${fmt(a.receivedDate)}</td>
@@ -120,7 +117,6 @@ function renderShippingGlobal() {
   statsParts.push(`${archivedCount} archived`);
 
   el.innerHTML = `
-    ${typeof plTabBar === 'function' ? plTabBar() : ''}
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;flex-wrap:wrap;gap:12px">
       <div>
         <div style="font-family:'DM Serif Display',serif;font-size:26px;color:var(--text)">📦 Shipping & Receiving</div>
@@ -131,7 +127,7 @@ function renderShippingGlobal() {
           style="${archiveBtnStyle}border-radius:8px;font-size:12px;font-weight:600;padding:7px 14px;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s"
           onmouseover="this.style.borderColor='var(--amber-dim)';this.style.color='var(--amber)'"
           onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--muted)'">${archiveBtnLabel}</button>` : ''}
-        <button class="btn btn-primary" onclick="openArticleModal(null,null)">+ Log Article</button>
+        ${typeof can === 'function' && can('log_articles_shipping') ? `<button class="btn btn-primary" onclick="openReceiptModal({})" title="For drop-offs before the job exists. Normally log articles from the project's Shipping tab.">+ Log Article</button>` : ''}
       </div>
     </div>
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden">
@@ -211,9 +207,11 @@ function renderShippingProjTab(projId) {
         <div style="font-family:'DM Serif Display',serif;font-size:20px;color:var(--text)">📦 Shipping & Receiving</div>
         ${headerLine}
       </div>
-      <button class="btn btn-primary" onclick="openArticleModal(null,'${projId}')">+ Log Article</button>
+      <button class="btn btn-primary" onclick="openReceiptModal({projId:'${projId}'})">+ Log Article</button>
     </div>
-    ${cards}`;
+    ${cards}
+    <div id="plProjSection" style="margin-top:26px"></div>`;
+  if (typeof plRenderProjSection === 'function') plRenderProjSection(projId);
 }
 
 function openArticleModal(articleId, projId) {
@@ -234,6 +232,18 @@ function openArticleModal(articleId, projId) {
   const noPlRow = document.getElementById('articleNoPlRow'), noPl = document.getElementById('articleNoPl');
   if (noPl) noPl.checked = false;
   if (noPlRow) noPlRow.style.display = (!a && typeof plFromArticle === 'function' && typeof can === 'function' && can('create_packing_lists')) ? 'flex' : 'none';
+  // On a multi-item receipt: job, client and inbound details belong to the receipt
+  // (receiving.js) — shown as a summary with "Edit receipt" instead of fields here.
+  const onReceipt = !!(a && a.receiptId);
+  const rBox = document.getElementById('articleReceiptBox');
+  if (rBox) {
+    rBox.style.display = a ? 'block' : 'none';
+    rBox.innerHTML = a && typeof rcArticleSummary === 'function' ? rcArticleSummary(a) : '';
+  }
+  ['articleClientField', 'articleInboundSection'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.style.display = onReceipt ? 'none' : '';
+  });
+
   // Attachments: scanned delivery paperwork, box-label photos (attachments.js).
   if (typeof attMount === 'function') attMount('test_article', a ? a._id : null, 'articleAttachments');
   const today = new Date().toISOString().split('T')[0];
@@ -290,8 +300,9 @@ function openArticleModal(articleId, projId) {
       const isClosed = closedCurrent && p.id === closedCurrent.id;
       return `<option value="${p.id}" ${effectiveProjId===p.id?'selected':''}>${p.emoji} ${p.name}${isClosed ? ' (closed)' : ''}</option>`;
     }).join('');
-  // Hide picker only when opening from within a project tab (projId locked)
-  projField.style.display = projId && !articleId ? 'none' : '';
+  // Hide picker only when opening from within a project tab (projId locked),
+  // or when the job lives on the article's receipt.
+  projField.style.display = (projId && !articleId) || onReceipt ? 'none' : '';
 
   // Populate client picker
   const clientSearch = document.getElementById('articleClientSearch');
@@ -350,12 +361,15 @@ async function saveArticle() {
     return;
   }
 
+  // Item on a receipt: job/client/inbound are the receipt's (receiving.js), not edited here.
+  const onReceipt = !!(_editingArticleId && articleStore.find(a => a._id === _editingArticleId)?.receiptId);
+
   // Resolve project — use picker value if visible, otherwise use locked _articleProjId
   const projField = document.getElementById('articleProjField');
   const projSel   = document.getElementById('articleProjSelect');
   const resolvedProjId = (projField.style.display !== 'none' ? projSel.value : null) || _articleProjId;
   const hasClient = document.getElementById('articleClientId')?.value || document.getElementById('articleClientSearch')?.value.trim();
-  if (!resolvedProjId && !hasClient) {
+  if (!onReceipt && !resolvedProjId && !hasClient) {
     projSel.style.borderColor = 'var(--red)'; setTimeout(() => projSel.style.borderColor='', 1800);
     toast('⚠ Please select a project or client'); return;
   }
@@ -403,13 +417,21 @@ async function saveArticle() {
     status:           status,
   };
 
+  if (onReceipt) {
+    Object.assign(payload, {
+      project_id: oldArticle.projId || null, client_id: oldArticle.clientId || null, client_name: oldArticle.clientName || null,
+      received_date: oldArticle.receivedDate || null, received_by: oldArticle.receivedBy || null,
+      received_carrier: oldArticle.receivedCarrier || null, received_notes: oldArticle.receivedNotes || null,
+    });
+  }
+
   if (_editingArticleId) {
     if (sb) {
       const { error } = await sb.from('test_articles').update(payload).eq('id', _editingArticleId);
       if (error) { toast('⚠ Save error: ' + error.message); return; }
     }
     const idx = articleStore.findIndex(a => a._id === _editingArticleId);
-    if (idx > -1) articleStore[idx] = { ...articleStore[idx], ...mapArticle({ id: _editingArticleId, ...payload, created_at: articleStore[idx].createdAt }) };
+    if (idx > -1) articleStore[idx] = { ...articleStore[idx], ...mapArticle({ id: _editingArticleId, ...payload, receipt_id: articleStore[idx].receiptId, created_at: articleStore[idx].createdAt }) };
     // Log shipped event if shipped date was just set
     if (payload.shipped_date && (!oldArticle || !oldArticle.shippedDate)) {
       const projLabel = projects.find(p => p.id === resolvedProjId)?.name || desc;
@@ -419,6 +441,11 @@ async function saveArticle() {
     if (oldArticle && payload.received_date && payload.received_date !== oldArticle.receivedDate) {
       const projLabel = projects.find(p => p.id === resolvedProjId)?.name || desc;
       logActivity('shipping', _editingArticleId, projLabel, `📥 Received date updated: ${desc}`);
+    }
+    // Job set for the first time (drop-off logged before the job existed):
+    // its packing lists pick the job up too (packing.js).
+    if (!onReceipt && oldArticle && !oldArticle.projId && payload.project_id && typeof plFillJobForArticles === 'function') {
+      plFillJobForArticles([_editingArticleId], payload.project_id);
     }
     toast('Article updated');
   } else {

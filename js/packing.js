@@ -4,7 +4,13 @@
 //           "Send out for cal" with "Create packing list" ticked.
 //   * Shipping & Receiving — open an in-house article → "Packing List";
 //           pick the other in-house articles for the same job.
-//   * Shipping & Receiving → Packing Lists tab — find, edit, print, void.
+//   * LOA → Packing Lists view — find, edit, print, void (moved off
+//           Shipping & Receiving Dec 1, 2026). "+ Outgoing list" lives there.
+//   * Project → Shipping tab lists the job's packing lists too.
+//
+// Incoming lists start ONLY from an article (receiving checkbox or the
+// article's Incoming List button), so they always carry the job/client.
+// The blank "+ Incoming list" was removed Dec 1 (Robert's 13767 report).
 //
 // Tables (migration 2026-10-29_packing_lists.sql): packing_lists,
 // packing_list_lines. The DATABASE assigns PL-YYYY-NNNN on insert and
@@ -29,7 +35,8 @@
 // Capabilities (Setup → Permissions → Packing Lists):
 //   create_packing_lists — create, edit, mark shipped
 //   void_packing_lists   — void
-// Viewing and printing follow Shipping & Receiving (everyone).
+// The LOA Packing Lists view needs View LOA; the project Shipping tab
+// shows each job's lists to everyone.
 
 const PL_COMPANY = { name: 'NU Laboratories, Inc.', street: '312 Old Allerton Road', city: 'Annandale, NJ 08801' };
 const PL_CARRIERS = ['UPS', 'FedEx', 'USPS', 'Customer Pickup', 'Customer Drop-off', 'Customer Delivered', 'Hand Delivered', 'Vendor Pickup', 'Other'];
@@ -37,7 +44,6 @@ const PL_STATUS = { draft: 'Draft', shipped: 'Shipped', void: 'Void' };
 
 let plStore = [];            // header rows + line_count
 let _plLoaded = false;
-let _plTab = 'articles';     // Shipping & Receiving tab: 'articles' | 'lists'
 let _plSearch = '';
 let _plStatusFilter = 'open';  // open (draft) | shipped | void | all
 let _plEditId = null;
@@ -334,7 +340,7 @@ async function plCreateForSendOut(groups, shippedVia) {
     if (pl) made.push(pl);
   }
   if (made.length === 1) openPackingList(made[0].id);
-  else if (made.length > 1) { plToast('✓ Created ' + made.map(p => p.pl_number).join(', ')); _plTab = 'lists'; if (typeof openShippingPanel === 'function') openShippingPanel(document.getElementById('navShipping')); }
+  else if (made.length > 1) { plToast('✓ Created ' + made.map(p => p.pl_number).join(', ')); plShowInLoa(); }
   return made;
 }
 
@@ -342,7 +348,8 @@ async function plCreateForSendOut(groups, shippedVia) {
 // dir: 'outgoing' (default — returning goods) or 'incoming' (documenting a drop-off).
 // receipt (incoming, optional): { date, via } from the Receive Test Article form.
 let _plPendingReceipt = null;
-function plFromArticle(articleId, dir, receipt) {
+// preIds (optional): article ids to start ticked — a new receipt ticks all its items.
+function plFromArticle(articleId, dir, receipt, preIds) {
   dir = dir === 'incoming' ? 'incoming' : 'outgoing';
   _plPendingReceipt = dir === 'incoming' ? (receipt || null) : null;
   const id = articleId || (typeof _editingArticleId !== 'undefined' ? _editingArticleId : null);
@@ -351,12 +358,13 @@ function plFromArticle(articleId, dir, receipt) {
   if (typeof closeArticleModal === 'function') closeArticleModal();
   // Other un-shipped articles on the same job (or same client when there's no job).
   const siblings = articleStore.filter(a => a._id !== art._id && a.status !== 'shipped' &&
-    (art.projId ? a.projId === art.projId : (art.clientId && a.clientId === art.clientId)));
+    ((art.receiptId && a.receiptId === art.receiptId) ||
+     (art.projId ? a.projId === art.projId : (art.clientId && a.clientId === art.clientId))));
   const proj = plProject(art.projId);
   plModal((dir === 'incoming' ? 'Incoming packing list for ' : 'Packing list for ') + (proj ? proj.name : (art.clientName || 'this article')), `
     <div class="pl-meta">${dir === 'incoming' ? 'Tick everything the customer left with us.' : 'Tick everything going in this shipment.'}</div>
     <div class="pl-art-list">
-      ${[art, ...siblings].map(a => `<label class="pl-choice"><input type="checkbox" class="plArt" value="${a._id}" ${a._id === art._id ? 'checked' : ''} />
+      ${[art, ...siblings].map(a => `<label class="pl-choice"><input type="checkbox" class="plArt" value="${a._id}" ${a._id === art._id || (preIds && preIds.includes(a._id)) ? 'checked' : ''} />
         <span>${plEsc(a.desc)} <span class="pl-dim">· ${a.status === 'in_storage' ? 'in storage' : 'in house'}${a.receivedDate ? ' · received ' + plFmt(a.receivedDate) : ''}</span></span></label>`).join('')}
     </div>`,
     `<button class="btn btn-ghost" onclick="plCloseModal()">Cancel</button>
@@ -380,12 +388,7 @@ function plConfirmArticles(firstId, dir) {
     date_shipped: rc?.date || null, shipped_via: rc?.via || null });
 }
 
-// Packing Lists tab → "+ Incoming list": a blank incoming draft.
-function plNewIncoming() {
-  plOpenNew(null, [], { source: 'manual', direction: 'incoming' });
-}
-
-// Packing Lists tab → "+ Outgoing list": a blank outgoing draft (Scott, Nov 13) —
+// LOA → Packing Lists → "+ Outgoing list": a blank outgoing draft (Scott, Nov 13) —
 // pick the vendor/client or type a Ship To, then add lines by hand.
 function plNewOutgoing() {
   plOpenNew(null, [], { source: 'manual', direction: 'outgoing' });
@@ -447,7 +450,19 @@ function closePackingList(force) {
   document.getElementById('plDrawer')?.classList.remove('open');
   document.getElementById('plDrawerBackdrop')?.classList.remove('open');
   _plEditId = null;
-  if (_plTab === 'lists' && document.getElementById('panel-shipping')?.classList.contains('active')) renderPackingListsTab();
+  plRefreshViews();
+}
+
+// Redraw whatever packing-list views are on screen (LOA view, project Shipping tab).
+function plRefreshViews() {
+  if (document.getElementById('loaPlBody') && document.getElementById('panel-loa')?.classList.contains('active')) renderPackingListsTab();
+  if (typeof activeProjectId !== 'undefined' && activeProjectId && document.getElementById('plProjSection')) plRenderProjSection(activeProjectId);
+}
+
+// Open LOA on its Packing Lists view.
+function plShowInLoa() {
+  if (typeof _loaView !== 'undefined') _loaView = 'packing';
+  if (typeof openLoaPanel === 'function') openLoaPanel(document.getElementById('navLoa'));
 }
 
 function plRenderEditor(h) {
@@ -771,6 +786,8 @@ async function plMarkShipped() {
   }
   const one = await plLoadOne(h.id); if (one) plRenderEditor(one.header);
   if (typeof renderShippingGlobal === 'function' && document.getElementById('panel-shipping')?.classList.contains('active')) renderShippingGlobal();
+  if (typeof renderShippingProjTab === 'function' && typeof activeProjectId !== 'undefined' && activeProjectId &&
+      document.getElementById('shippingProjWrap')) renderShippingProjTab(activeProjectId);
   plToast('✓ ' + h.pl_number + (inc ? ' received' : ' shipped'));
 }
 
@@ -873,19 +890,11 @@ async function plPrint(id) {
 }
 
 // ---------- Packing Lists tab (inside Shipping & Receiving) ----------
-function plTabBar() {
-  const t = (k, l) => `<button class="pl-tab ${_plTab === k ? 'active' : ''}" onclick="plSwitchTab('${k}')">${l}</button>`;
-  return `<div class="pl-tabs">${t('articles', '📦 Test Articles')}${t('lists', '📄 Packing Lists')}</div>`;
-}
-function plSwitchTab(k) {
-  _plTab = k;
-  if (typeof renderShippingGlobal === 'function') renderShippingGlobal();
-}
-
+// LOA → Packing Lists view (loa.js draws the tab bar and the #loaPlBody host).
 async function renderPackingListsTab() {
-  const el = document.getElementById('shippingGlobalBody');
+  const el = document.getElementById('loaPlBody');
   if (!el) return;
-  if (!_plLoaded) { el.innerHTML = plTabBar() + '<div class="pl-empty">Loading packing lists…</div>'; await loadPackingLists(); }
+  if (!_plLoaded) { el.innerHTML = '<div class="pl-empty">Loading packing lists…</div>'; await loadPackingLists(); }
   const q = _plSearch.toLowerCase().trim();
   const list = plStore.filter(p => {
     if (_plStatusFilter === 'open' && p.status !== 'draft') return false;
@@ -904,17 +913,15 @@ async function renderPackingListsTab() {
   const caret = focused ? searchEl.selectionStart : null;
 
   el.innerHTML = `
-    ${plTabBar()}
     <div class="pl-head">
       <div>
         <div class="pl-h1">📄 Packing Lists</div>
-        <div class="pl-meta">Outgoing: + Outgoing list, or start from LOA (select assets) or a test article. Incoming: + Incoming list or from a test article. One number series; restarts each January.</div>
+        <div class="pl-meta">Outgoing: + Outgoing list, or tick assets above, or start from a test article. Incoming lists start from a test article when it's received. One number series; restarts each January.</div>
       </div>
       <div class="pl-head-right">
         <input class="emp-search pl-search" placeholder="Search PL #, to/from, job, PO/PR, tracking…" value="${plEsc(_plSearch)}"
           oninput="_plSearch=this.value;renderPackingListsTab()" />
-        ${plCanCreate() ? `<button class="btn btn-ghost pl-outline" onclick="plNewOutgoing()" title="A blank outgoing list: pick who it ships to and add the lines">&#x1F4E4; + Outgoing list</button>
-          <button class="btn btn-ghost pl-outline" onclick="plNewIncoming()" title="Document customer property dropped off without paperwork">&#x1F4E5; + Incoming list</button>` : ''}
+        ${plCanCreate() ? `<button class="btn btn-ghost pl-outline" onclick="plNewOutgoing()" title="A blank outgoing list: pick who it ships to and add the lines">&#x1F4E4; + Outgoing list</button>` : ''}
       </div>
     </div>
     <div class="vnd-filter-bar">${chip('open', 'Drafts')}${chip('shipped', 'Shipped / Received')}${chip('onsite', '&#x1F4CD; On site')}${chip('void', 'Void')}${chip('all', 'All')}</div>
@@ -937,6 +944,65 @@ async function renderPackingListsTab() {
       }).join('') || `<tr><td colspan="10" class="pl-empty">${plStore.length ? 'No packing lists match.' : 'No packing lists yet.'}</td></tr>`}</tbody>
     </table></div>`;
   if (focused) { const s = el.querySelector('.pl-search'); if (s) { s.focus(); s.setSelectionRange(caret, caret); } }
+}
+
+// ---------- job set later (Scott's no-job drop-offs) ----------
+// An article logged with only a client gets its job later. Every non-void list
+// carrying one of those articles picks the job up — only where the list's job
+// is still blank (never overwrites). Cust. Order No. fills from the job's PO,
+// again only when blank. The database guard (2026-12-01_receipts.sql) allows
+// exactly this on received/shipped lists and nothing more.
+async function plFillJobForArticles(articleIds, projectId) {
+  if (!sb || !projectId || !articleIds || !articleIds.length) return;
+  const { data: ln, error } = await sb.from('packing_list_lines').select('packing_list_id').in('test_article_id', articleIds);
+  if (error) { plErr('Job not copied to packing lists', error); return; }
+  const ids = [...new Set((ln || []).map(r => r.packing_list_id))];
+  if (!ids.length) return;
+  const { data: got, error: e1 } = await sb.from('packing_lists').update({ project_id: projectId })
+    .in('id', ids).is('project_id', null).neq('status', 'void').select('id, pl_number');
+  if (e1) { plErr('Job not copied to packing lists', e1); return; }
+  const po = plJobPo(projectId);
+  if (po) {
+    const { error: e2 } = await sb.from('packing_lists').update({ cust_order_no: po })
+      .in('id', ids).eq('project_id', projectId).is('cust_order_no', null).neq('status', 'void');
+    if (e2) plErr('Cust. Order No. not copied to packing lists', e2);
+  }
+  if (got && got.length) {
+    if (_plLoaded) await loadPackingLists();
+    plToast('Job added to ' + got.map(r => r.pl_number).join(', '));
+  }
+}
+
+// ---------- project → Shipping tab: this job's packing lists ----------
+// Lists whose job is this one, plus lists carrying one of the job's articles.
+async function plRenderProjSection(projId) {
+  const el = document.getElementById('plProjSection');
+  if (!el || !sb) return;
+  if (!_plLoaded) await loadPackingLists();
+  const artIds = (typeof articleStore !== 'undefined' ? articleStore : []).filter(a => a.projId === projId).map(a => a._id);
+  let viaArt = [];
+  if (artIds.length) {
+    const { data, error } = await sb.from('packing_list_lines').select('packing_list_id').in('test_article_id', artIds);
+    if (error) { plErr('Could not load packing lists', error); return; }
+    viaArt = (data || []).map(r => r.packing_list_id);
+  }
+  if (document.getElementById('plProjSection') !== el) return;   // tab redrawn meanwhile
+  const list = plStore.filter(p => p.project_id === projId || viaArt.includes(p.id))
+    .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  el.innerHTML = `
+    <div class="pl-proj-head">&#x1F4C4; Packing lists for this job <span class="pl-dim">(${list.length})</span></div>
+    ${list.length ? `<div class="pl-table-wrap"><table class="pl-table">
+      <thead><tr><th>PL #</th><th>Direction</th><th>Status</th><th>To / From</th><th>Date</th><th>Items</th><th></th></tr></thead>
+      <tbody>${list.map(p => `<tr onclick="openPackingList('${p.id}')">
+        <td class="pl-mono">${plEsc(p.pl_number)}${p.return_of_id ? ' <span class="pl-dim">&#x21A9;</span>' : ''}</td>
+        <td>${plDirBadge(p)}</td>
+        <td><span class="pl-status ${p.status}">${plStatusLabel(p)}</span>${plOnSite(p) ? ' <span class="pl-tag">on site</span>' : ''}</td>
+        <td>${plIsIn(p) ? '<span class="pl-dim">from</span> ' : ''}${plEsc(p.ship_to_name)}</td>
+        <td class="pl-mono">${p.status === 'shipped' ? plFmt(p.date_shipped) : ''}</td>
+        <td class="pl-mono">${p.line_count}</td>
+        <td onclick="event.stopPropagation()"><button class="client-action-btn" title="Print" onclick="plPrint('${p.id}')">&#x1F5A8;</button></td>
+      </tr>`).join('')}</tbody></table></div>`
+    : '<div class="pl-dim" style="font-size:12px;padding:6px 2px">None yet. Start one from an article: open it and use Incoming List or Outgoing List.</div>'}`;
 }
 
 // ---------- small modal ----------
@@ -967,8 +1033,10 @@ document.addEventListener('keydown', e => {
 window.openPackingList = openPackingList;
 window.plFromLoaSelection = plFromLoaSelection;
 window.plFromArticle = plFromArticle;
-window.plNewIncoming = plNewIncoming;
 window.plNewOutgoing = plNewOutgoing;
 window.plCreateReturn = plCreateReturn;
 window.plCreateForSendOut = plCreateForSendOut;
 window.renderPackingListsTab = renderPackingListsTab;
+window.plFillJobForArticles = plFillJobForArticles;
+window.plRenderProjSection = plRenderProjSection;
+window.plShowInLoa = plShowInLoa;

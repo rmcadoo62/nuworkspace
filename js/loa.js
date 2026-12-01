@@ -32,6 +32,7 @@ let _loaMsOpen  = null;     // which filter dropdown is open (key) or null
 let _loaSort    = { key: 'asset_id', dir: 1 };
 let _loaSelected = new Set();
 let _loaShowLimit = 300;
+let _loaView = 'assets';   // 'assets' | 'packing' (Packing Lists moved here from Shipping & Receiving, Dec 1)
 
 let _loaDrawerId  = null;   // asset_id; null = new asset
 let _loaDrawerTab = 'ltab-details';
@@ -302,10 +303,22 @@ function _loaSortAssets(arr) {
   });
 }
 
+// Tab bar across the top of LOA: the asset list, or packing lists (packing.js).
+function _loaTabBar() {
+  const t = (k, l) => `<button class="pl-tab ${_loaView === k ? 'active' : ''}" onclick="_loaSetView('${k}')">${l}</button>`;
+  return `<div class="pl-tabs">${t('assets', '&#x1F527; Apparatus')}${typeof renderPackingListsTab === 'function' ? t('packing', '&#x1F4C4; Packing Lists') : ''}</div>`;
+}
+function _loaSetView(k) { _loaView = k; renderLoaPanel(); }
+
 function renderLoaPanel() {
   const wrap = document.getElementById('loaWrap');
   if (!wrap) return;
   if (!loaCanView()) return;
+  if (_loaView === 'packing' && typeof renderPackingListsTab === 'function') {
+    wrap.innerHTML = _loaTabBar() + '<div id="loaPlBody"></div>';
+    renderPackingListsTab();
+    return;
+  }
   // Redraws replace the whole list; keep the reader where they were (ticking an item
   // used to jump back to the top — Scott, Nov 10). Outer scrollers survive the redraw;
   // the table's own scroll box is new, so its position is put back on the new one.
@@ -409,6 +422,7 @@ function _renderLoaPanel(wrap) {
   }).join('');
 
   wrap.innerHTML = `
+    ${_loaTabBar()}
     <div class="loa-head">
       <div>
         <div class="loa-title">List of Apparatus <span class="loa-count">(${loaAssets.length})</span></div>
@@ -1539,3 +1553,4 @@ document.addEventListener('keydown', e => {
 
 window.openLoaPanel   = openLoaPanel;
 window.renderLoaPanel = renderLoaPanel;
+window._loaSetView = _loaSetView;

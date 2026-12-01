@@ -37,7 +37,7 @@
   <link rel="stylesheet" href="css/cash-flow.css">
   <link rel="stylesheet" href="css/loa.css">
   <link rel="stylesheet" href="css/vendors.css">
-  <link rel="stylesheet" href="css/packing.css">
+  <link rel="stylesheet" href="css/packing.css?v=20261201">
   <link rel="stylesheet" href="css/attachments.css">
   <link rel="stylesheet" href="css/purchasing.css">
 </head>
@@ -1586,7 +1586,7 @@
   <script src="js/version.js"></script>
   <script src="js/nulabs-session-storage.js"></script>
   <script src="js/supabase-client.js?v=20261110"></script> 
-  <script src="js/auth.js?v=20261130"></script>
+  <script src="js/auth.js?v=20261201"></script>
   <script src="js/app.js"></script>
   <script src="js/pdf-viewer.js"></script>
   <script src="js/projects.js"></script>
@@ -1596,14 +1596,14 @@
   <script src="js/employees.js?v=20261110"></script>
   <script src="js/timesheet.js?v=20261130"></script>
   <script src="js/dashboard.js"></script>
-  <script src="js/clients.js"></script>
+  <script src="js/clients.js?v=20261201"></script>
   <script src="js/reports.js?v=20261116"></script>
   <script src="js/mytasks.js"></script>
   <script src="js/myteam.js"></script>
   <script src="js/search.js"></script>
   <script src="js/chatter.js?v=20261110"></script>
   <script src="js/dm.js"></script>
-  <script src="js/admin.js?v=20261116"></script>
+  <script src="js/admin.js?v=20261201"></script>
   <script src="js/scheduler.js"></script>
   <script src="js/home.js"></script>
   <script src="js/jobpack.js"></script>
@@ -1617,9 +1617,10 @@
   <script src="js/surveys.js"></script>
   <script src="js/cash-flow.js"></script>
   <script src="js/table-tools.js"></script>
-  <script src="js/loa.js"></script>
+  <script src="js/loa.js?v=20261201"></script>
   <script src="js/vendors.js"></script>
-  <script src="js/packing.js"></script>
+  <script src="js/packing.js?v=20261201"></script>
+  <script src="js/receiving.js?v=20261201"></script>
   <script src="js/attachments.js"></script>
   <script src="js/purchasing.js"></script>
   <script src="js/mytime.js?v=21"></script>
@@ -1927,6 +1928,8 @@
         <button class="modal-close" onclick="closeArticleModal()">&#x2715;</button>
       </div>
       <div class="modal-body">
+        <!-- Item on a multi-item receipt: job/client/inbound live on the receipt (receiving.js) -->
+        <div id="articleReceiptBox" style="display:none"></div>
         <div class="field" id="articleProjField">
           <label class="field-label">Project <span style="color:var(--red)">*</span></label>
           <select class="f-input" id="articleProjSelect" style="cursor:pointer">
@@ -1955,6 +1958,7 @@
             <div id="articleClientDrop" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;z-index:100;max-height:180px;overflow-y:auto;margin-top:2px;box-shadow:0 4px 16px rgba(0,0,0,0.3)"></div>
           </div>
         </div>
+        <div id="articleInboundSection">
         <div class="modal-div" style="margin:16px 0"></div>
         <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:12px">Inbound <span id="articleReceivedByNote" style="font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted)"></span></div>
         <div class="field-row">
@@ -1978,6 +1982,7 @@
           <span><strong>No packing list came with it</strong> — create an incoming packing list when I save
             <span style="display:block;font-size:11px;color:var(--muted);margin-top:2px">For customer property staying more than a day. You'll pick any other items they left, then print it for signatures.</span></span>
         </label>
+        </div><!-- /articleInboundSection -->
         <div class="modal-div" style="margin:16px 0"></div>
         <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:12px">Outbound (date saves only when a carrier is selected)</div>
         <div class="field-row">

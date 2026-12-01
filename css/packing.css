@@ -80,3 +80,6 @@
 .pl-banner.onsite{background:rgba(192,122,26,0.08);border:1px solid rgba(192,122,26,0.3);color:var(--text);}
 .pl-head-right{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
 #plDrawerTitle .pl-dir{margin:0 4px;}
+
+/* Project → Shipping tab: this job's packing lists (Dec 1) */
+.pl-proj-head{font-family:'DM Serif Display',serif;font-size:17px;color:var(--text);margin:0 0 10px;}

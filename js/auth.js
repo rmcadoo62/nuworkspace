@@ -62,6 +62,7 @@ function can(capability) {
     view_loa: true, edit_loa: true, delete_loa: true,
     view_vendors: true, edit_vendors: true, delete_vendors: true,
     create_packing_lists: true, void_packing_lists: true,
+    log_articles_shipping: mgr,
   };
   return !!(fallbacks[capability]);
 }
