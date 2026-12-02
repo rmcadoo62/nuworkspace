@@ -118,11 +118,11 @@ function renderShippingGlobal() {
   // One delivery: shipment-level row with the bill of lading paperclip.
   const isOpen = u => _shipOpen[u.rid] !== undefined ? _shipOpen[u.rid] : u.items.some(i => i.status !== 'shipped');
   const deliveryRow = u => {
-    const items = u.items, f = items[0], open = isOpen(u);
+    const items = u.items, f = items[0];
     const projIds = [...new Set(items.map(i => i.projId).filter(Boolean))];
     const pr = projIds.length === 1 ? projects.find(p => p.id === projIds[0]) : null;
     const projCell = projIds.length > 1 ? '<span style="color:var(--muted)">Multiple jobs</span>'
-      : pr ? `<span onclick="navToProject('${pr.id}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${pr.emoji} ${pr.name}</span>` : '—';
+      : pr ? `<span onclick="event.stopPropagation();navToProject('${pr.id}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${pr.emoji} ${pr.name}</span>` : '—';
     const cnt = k => items.filter(i => i.status === k).length;
     const chip = (n, label, bg, fg, bd) => n ? `<span style="display:inline-block;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;margin:1px 4px 1px 0;background:${bg};color:${fg};border:1px solid ${bd}">${n} ${label}</span>` : '';
     const status = chip(cnt('in_house'), '📦 In House', 'rgba(46,158,98,0.15)', '#2e9e62', 'rgba(46,158,98,0.3)')
@@ -130,12 +130,12 @@ function renderShippingGlobal() {
       + chip(cnt('shipped'), '🚚 Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)');
     const shippedN = cnt('shipped');
     const names = items.map(i => esc(i.desc)).join(' · ');
-    return `<tr style="border-bottom:1px solid var(--border);${items.every(isArchived) ? 'opacity:0.6;' : ''}cursor:pointer" onclick="_shipToggle('${u.rid}')"
+    return `<tr style="border-bottom:1px solid var(--border);${items.every(isArchived) ? 'opacity:0.6;' : ''}cursor:pointer" onclick="openReceiptModal({receiptId:'${u.rid}'})"
         onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
       <td style="padding:10px 14px;box-shadow:inset 3px 0 0 var(--amber-dim)">${status}</td>
       <td style="padding:10px 14px;font-size:13.5px;font-weight:600;color:var(--text)">
-        <span style="color:var(--muted);display:inline-block;width:14px">${open ? '&#x25BE;' : '&#x25B8;'}</span>Delivery &middot; ${items.length} items${clip('receipt', u.rid, '&#x1F4CE;', 'Bill of lading / delivery paperwork — click to open the receipt', `openReceiptModal({receiptId:'${u.rid}'})`)}
-        ${open ? '' : `<div style="font-size:11.5px;font-weight:400;color:var(--muted);margin:2px 0 0 14px;max-width:420px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word">${names}</div>`}</td>
+        Delivery &middot; ${items.length} items${clip('receipt', u.rid, '&#x1F4CE;', 'Bill of lading / delivery paperwork — click to open the receipt', `openReceiptModal({receiptId:'${u.rid}'})`)}
+        ${`<div style="font-size:11.5px;font-weight:400;color:var(--muted);margin:2px 0 0 0;max-width:420px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word">${names}</div>`}</td>
       <td style="padding:10px 14px;font-size:12px">${projCell}</td>
       <td style="${th}">${esc(f.clientName) || '—'}</td>
       <td style="${th};font-family:'JetBrains Mono',monospace">${fmt(f.receivedDate)}</td>
@@ -143,7 +143,7 @@ function renderShippingGlobal() {
       <td style="${th};font-family:'JetBrains Mono',monospace">${shippedN ? shippedN + ' of ' + items.length : '—'}</td>
       <td style="${th}">${esc(f.receivedCarrier) ? 'via ' + esc(f.receivedCarrier) : '—'}</td>
       <td style="padding:6px 10px;text-align:right" onclick="event.stopPropagation()">${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit receipt')}</td>
-    </tr>${open ? items.map(i => itemRow(i, true)).join('') : ''}`;
+    </tr>`;
   };
 
   const rows = visibleUnits.length === 0
@@ -232,6 +232,7 @@ document.addEventListener('att:changed', e => {
 function renderShippingProjTab(projId) {
   const el = document.getElementById('shippingProjWrap');
   if (!el) return;
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const fmt = d => d ? new Date(d+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—';
 
   const statusRank = { in_house: 0, in_storage: 1, shipped: 2 };
@@ -244,9 +245,47 @@ function renderShippingProjTab(projId) {
   const inHouseCount   = articles.filter(a => a.status === 'in_house').length;
   const inStorageCount = articles.filter(a => a.status === 'in_storage').length;
 
+  // Items from one delivery (same receipt, 2+ on this job) show as a single card.
+  const rcCount = {};
+  articles.forEach(a => { if (a.receiptId) rcCount[a.receiptId] = (rcCount[a.receiptId] || 0) + 1; });
+  const units = [], seenRc = {};
+  articles.forEach(a => {
+    if (a.receiptId && rcCount[a.receiptId] > 1) {
+      if (seenRc[a.receiptId]) { seenRc[a.receiptId].items.push(a); return; }
+      const u = { rid: a.receiptId, items: [a] }; seenRc[a.receiptId] = u; units.push(u);
+    } else units.push({ a });
+  });
+  const deliveryCard = u => {
+    const items = u.items, f = items[0];
+    const cnt = k => items.filter(i => i.status === k).length;
+    const chip = (n, label, bg, fg, bd) => n ? `<span style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:${bg};color:${fg};border:1px solid ${bd};white-space:nowrap">${n} ${label}</span>` : '';
+    const chips = chip(cnt('in_house'), 'In House', 'rgba(46,158,98,0.15)', '#2e9e62', 'rgba(46,158,98,0.3)')
+      + chip(cnt('in_storage'), 'In Storage', 'rgba(232,162,52,0.15)', '#e8a234', 'rgba(232,162,52,0.3)')
+      + chip(cnt('shipped'), 'Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)');
+    const allShipped = items.every(i => i.status === 'shipped');
+    const border = allShipped ? 'var(--border)' : items.some(i => i.status === 'in_house') ? 'rgba(46,158,98,0.4)' : 'rgba(232,162,52,0.4)';
+    return `<div style="background:var(--surface);border:1px solid ${border};border-radius:10px;padding:16px 20px;margin-bottom:10px;display:flex;align-items:center;gap:16px;cursor:pointer;transition:all .15s"
+      onclick="openReceiptModal({receiptId:'${u.rid}'})"
+      onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background='var(--surface)'">
+      <div style="font-size:24px;flex-shrink:0">${allShipped ? '🚚' : '📦'}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px">Delivery &middot; ${items.length} items</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px">${items.map(i => esc(i.desc)).join(' &middot; ')}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted)">
+          <span>📥 Received ${fmt(f.receivedDate)}${f.receivedBy ? ' by '+esc(f.receivedBy) : ''}${f.receivedCarrier ? ' via '+esc(f.receivedCarrier) : ''}</span>
+          ${f.receivedNotes ? `<span>📝 ${esc(f.receivedNotes)}</span>` : ''}
+          <span style="color:var(--amber);font-weight:600" title="Bill of lading and other paperwork for the whole delivery">&#x1F4CE; Delivery paperwork</span>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;flex-shrink:0">${chips}</div>
+    </div>`;
+  };
+
   const cards = articles.length === 0
     ? `<div style="text-align:center;padding:60px;color:var(--muted)"><div style="font-size:36px;margin-bottom:12px">📦</div><div>No articles logged for this project yet.</div></div>`
-    : articles.map(a => {
+    : units.map(u => {
+        if (u.items) return deliveryCard(u);
+        const a = u.a;
         const status = a.status || 'in_house';
         const icon        = status === 'in_house' ? '📦' : status === 'in_storage' ? '🗃' : '🚚';
         const borderColor = status === 'in_house' ? 'rgba(46,158,98,0.4)' : status === 'in_storage' ? 'rgba(232,162,52,0.4)' : 'var(--border)';
