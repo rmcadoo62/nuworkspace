@@ -3122,8 +3122,6 @@ function _chRenderBody() {
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
           <button onclick="window._chAutoSeed()"
             style="padding:6px 14px;border-radius:6px;background:var(--green);color:#fff;border:none;font-size:12px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;">&#x2699; Auto-seed from federal rules</button>
-          <button onclick="window._chDuplicatePrior()"
-            style="padding:6px 14px;border-radius:6px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-size:12px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;">&#x1F4CB; Duplicate from ${_chSt.year - 1}</button>
         </div>
       </div>`;
   } else if (visible.length === 0) {
@@ -3157,7 +3155,7 @@ function _chRenderBody() {
         ? `<button onclick="window._chUndoRemove(${realIdx})" title="Keep this holiday"
              style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:11px;cursor:pointer;height:28px;padding:0 6px;">Undo</button>`
         : `<button onclick="window._chDeleteRow(${realIdx})" title="Remove this holiday"
-             style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--red);font-size:14px;cursor:pointer;height:28px;display:flex;align-items:center;justify-content:center;">&times;</button>`;
+             style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--red);font-size:14px;cursor:pointer;width:28px;height:28px;padding:0;flex-shrink:0;display:flex;align-items:center;justify-content:center;">&times;</button>`;
     }
 
     return `
@@ -3265,41 +3263,9 @@ window._chAutoSeed = function() {
   _chRenderBody();
 };
 
-window._chDuplicatePrior = async function() {
-  const priorYear = _chSt.year - 1;
-  try {
-    const { data, error } = await sb.from('company_holidays')
-      .select('holiday_date, name, sort_order, status')
-      .eq('year', priorYear)
-      .order('holiday_date', { ascending: true });
-    if (error) throw error;
-    const rows = (data || []).filter(r => r.status !== 'pending_add');
-    if (rows.length === 0) {
-      alert('No approved holidays found for ' + priorYear + '. Nothing to duplicate.');
-      return;
-    }
-    // Shift each holiday_date forward by exactly one year. This keeps the
-    // calendar date (Jul 4 → Jul 4) but NOT the observed-day shift, so the
-    // list needs a review before saving. We surface this with a warning.
-    _chSt.rows = rows.map(r => {
-      const [, m, d] = r.holiday_date.split('-');
-      return {
-        id: null, holiday_date: _chSt.year + '-' + m + '-' + d, name: r.name, sort_order: r.sort_order,
-        status: 'pending_add', _new: true, _dirty: false, _deleted: false, _undoRemove: false,
-      };
-    });
-    _chRenderBody();
-    setTimeout(() => alert(
-      'Duplicated ' + rows.length + ' holidays from ' + priorYear + '. ' +
-      'Please review — dates were shifted forward one year as-is; if any ' +
-      'were "observed" dates that need re-shifting for the new calendar, ' +
-      'edit them before saving.'
-    ), 50);
-  } catch (e) {
-    console.error('[holidays] duplicate from prior year failed:', e);
-    alert('Failed to duplicate: ' + (e.message || 'unknown error'));
-  }
-};
+// "Duplicate from <prior year>" removed 12/1/2026: it copied month/day as-is,
+// so moving holidays (Good Friday, Monday holidays, observed days) landed on
+// the wrong day. Auto-seed computes them correctly.
 
 function _chUpdateButtonState() {
   // Patch just the count line so typing keeps focus.
