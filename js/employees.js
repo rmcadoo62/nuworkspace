@@ -319,6 +319,99 @@ window.loadHolidaysFromDB = loadHolidaysFromDB;
 window.invalidateHolidaysCache = invalidateHolidaysCache;
 window.getHolidaysFromFederalRule = getHolidaysFromFederalRule;
 
+// ── Vacation request helpers (shared with timesheet.js Approvals tab) ───────
+
+// Working days in a request: Mon–Fri only, minus approved company holidays.
+// Thu → following Mon is 3, not 5. Dates are 'YYYY-MM-DD' strings.
+function vacationWorkdays(startStr, endStr) {
+  if (!startStr || !endStr) return 0;
+  const fmt = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  const d = new Date(startStr + 'T00:00:00');
+  const end = new Date(endStr + 'T00:00:00');
+  const holCache = {};
+  let n = 0;
+  while (d <= end) {
+    const dow = d.getDay();
+    if (dow !== 0 && dow !== 6) {
+      const y = d.getFullYear();
+      if (!holCache[y]) holCache[y] = new Set((getHolidays(y) || []).map(h => h.date));
+      if (!holCache[y].has(fmt(d))) n++;
+    }
+    d.setDate(d.getDate() + 1);
+  }
+  return n;
+}
+
+// Does employee e's role hold capability cap? Mirrors can() in auth.js for
+// someone other than the signed-in user.
+function _empHasCap(e, cap) {
+  if (e.roleId && typeof permissionRoles !== 'undefined' && permissionRoles.length) {
+    const r = permissionRoles.find(x => x.id === e.roleId);
+    if (r) return !!((r.capabilities || {})[cap]);
+  }
+  // Roleless fallback mirrors can() in auth.js: approve_all_timesheets follows manager level
+  return cap === 'approve_all_timesheets' && e.permissionLevel === 'manager';
+}
+
+// Signed-in user can do the HR step (Setup > Permissions > "HR Review Time Off").
+function canHrReviewTimeOff() {
+  return !!(currentEmployee && (currentEmployee.isOwner || (typeof can === 'function' && can('hr_review_time_off'))));
+}
+
+// Active employees whose role holds HR Review Time Off, excluding excludeId.
+function _hrReviewerIds(excludeId) {
+  return employees
+    .filter(e => e.isActive !== false && e.id !== excludeId && _empHasCap(e, 'hr_review_time_off'))
+    .map(e => e.id);
+}
+
+// Who gives the final (supervisor) approval: the employee's Reports To person,
+// or, if none is set, the owners.
+function _vacSupervisorNotifyIds(emp) {
+  const sup = emp.approverId && employees.find(e => e.id === emp.approverId && e.isActive !== false);
+  const ids = sup ? [sup.id]
+    : employees.filter(e => e.isActive !== false && e.isOwner).map(e => e.id);
+  return [...new Set(ids)].filter(id => id !== emp.id);
+}
+
+// Can the signed-in user give the final approval for this employee?
+function _canFinalApproveVacation(emp) {
+  if (!currentEmployee || !emp) return false;
+  if (emp.approverId) return emp.approverId === currentEmployee.id;
+  return !!currentEmployee.isOwner;
+}
+
+// Status badge text/colour. 'pending' now means "waiting on the supervisor".
+function vacStatusMeta(r) {
+  if (r.status === 'hr_review') return { color: '#e8a234', label: '⏳ Waiting on HR' };
+  if (r.status === 'pending') {
+    const emp = employees.find(e => e.id === r.employee_id);
+    const sup = emp && emp.approverId && employees.find(e => e.id === emp.approverId);
+    return { color: '#e8a234', label: sup ? '⏳ Waiting on ' + sup.name.split(' ')[0] : '⏳ No supervisor set — waiting on owners' };
+  }
+  if (r.status === 'approved') return { color: '#4caf7d', label: '✓ Approved' };
+  if (r.status === 'rejected') return { color: '#d04040', label: '✗ Rejected' };
+  return { color: '#888', label: r.status };
+}
+
+async function _vacNotify(ids, preview) {
+  if (!sb || !ids || !ids.length) return;
+  try {
+    const { error } = await sb.from('chatter_notifs').insert(ids.map(nid => ({
+      employee_id:   nid,
+      proj_id:       null,
+      msg_id:        null,
+      from_name:     currentEmployee?.name || 'Manager',
+      from_initials: currentEmployee?.initials || 'M',
+      from_color:    currentEmployee?.color || '#888',
+      preview:       preview,
+      is_read:       false,
+      created_at:    new Date().toISOString(),
+    })));
+    if (error) console.error('vacation notif insert error:', error);
+  } catch(e) { console.error('vacation notif exception:', e); }
+}
+
 function getVacationAllotment(hireDateStr) {
   if (!hireDateStr) return 0;
   const hire = new Date(hireDateStr + 'T00:00:00');
@@ -2858,10 +2951,10 @@ function renderVacReqList(empId) {
   const el = document.getElementById('vacReqList-' + empId);
   if (!el) return;
   const requests = vacationRequestCache[empId] || [];
-  const statusColor = { pending: '#e8a234', approved: '#4caf7d', rejected: '#d04040' };
-  const statusLabel = { pending: '⏳ Pending', approved: '✓ Approved', rejected: '✗ Rejected' };
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   const canManage = isManager() || isApprover;
+  const canHr = canHrReviewTimeOff();
+  const meId = (typeof currentEmployee !== 'undefined' ? currentEmployee?.id : null);
 
   // Preserve any open forms (new request or reject inline)
   const newForm = document.getElementById('vacNewReqForm-' + empId);
@@ -2873,9 +2966,14 @@ function renderVacReqList(empId) {
   }
 
   const rows = requests.map(r => {
-    const sc = statusColor[r.status] || '#888';
-    const sl = statusLabel[r.status] || r.status;
-    const days = Math.round((new Date(r.end_date) - new Date(r.start_date)) / 86400000) + 1;
+    const { color: sc, label: sl } = vacStatusMeta(r);
+    const days = vacationWorkdays(r.start_date, r.end_date);
+    const open = r.status === 'pending' || r.status === 'hr_review';
+    // HR acts on hr_review (not their own); supervisors/managers act on pending.
+    const reqEmp = employees.find(e => e.id === r.employee_id);
+    const canAct = (r.status === 'hr_review' && canHr && r.employee_id !== meId) ||
+      (r.status === 'pending' && r.employee_id !== meId && _canFinalApproveVacation(reqEmp));
+    const canDelete = canManage || canHr;
     return `
     <div data-req-id="${r.id}" style="display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--bg)">
       <div style="flex:1;min-width:0">
@@ -2888,25 +2986,25 @@ function renderVacReqList(empId) {
         ${r.approver_note ? `<div style="font-size:11px;color:var(--muted);margin-top:3px;font-style:italic">💬 ${r.approver_note}</div>` : ''}
         <div style="font-size:10px;color:var(--muted);margin-top:4px">Submitted ${new Date(r.created_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</div>
       </div>
-      ${canManage && r.status === 'pending' ? `
+      ${canAct ? `
         <div style="display:flex;gap:6px;flex-shrink:0;margin-top:2px">
           <button onclick="approveVacationRequest('${r.id}','${empId}')"
-            style="background:rgba(76,175,125,0.15);border:1px solid rgba(76,175,125,0.4);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:#4caf7d;cursor:pointer">✓ Approve</button>
+            style="background:rgba(76,175,125,0.15);border:1px solid rgba(76,175,125,0.4);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:#4caf7d;cursor:pointer">✓ ${r.status === 'hr_review' ? 'HR Approve' : 'Approve'}</button>
           <button onclick="openRejectVacForm('${r.id}','${empId}')"
             style="background:rgba(208,64,64,0.1);border:1px solid rgba(208,64,64,0.3);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:var(--red);cursor:pointer">✗ Reject</button>
           <button onclick="deleteVacationRequest('${r.id}','${empId}')"
             style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:11px;color:var(--muted);cursor:pointer">🗑</button>
         </div>
       ` : ''}
-      ${canManage && r.status !== 'pending' ? `
+      ${!canAct && canDelete ? `
         <button onclick="deleteVacationRequest('${r.id}','${empId}')"
           style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:11px;color:var(--muted);cursor:pointer;flex-shrink:0">🗑</button>
       ` : ''}
-      ${!canManage && r.status === 'pending' && r.employee_id === (typeof currentEmployee !== 'undefined' ? currentEmployee?.id : null) ? `
+      ${!canDelete && open && r.employee_id === meId ? `
         <button onclick="cancelVacationRequest('${r.id}','${empId}')"
           style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:3px 10px;font-size:11px;color:var(--muted);cursor:pointer;flex-shrink:0">✕ Cancel</button>
       ` : ''}
-      ${!canManage && r.status === 'approved' && r.employee_id === (typeof currentEmployee !== 'undefined' ? currentEmployee?.id : null) ? `
+      ${!canDelete && r.status === 'approved' && r.employee_id === meId ? `
         <button onclick="cancelVacationRequest('${r.id}','${empId}')"
           style="background:rgba(208,64,64,0.08);border:1px solid rgba(208,64,64,0.25);border-radius:6px;padding:3px 10px;font-size:11px;color:var(--red);cursor:pointer;flex-shrink:0">✕ Cancel Vacation</button>
       ` : ''}
@@ -3011,6 +3109,12 @@ async function submitVacationRequest(empId) {
     approver_id:   emp.approverId || null,
   };
 
+  // Two-step approval: HR reviews first, then the supervisor. If nobody else
+  // holds HR Review Time Off (or the requester is the only one), the request
+  // goes straight to the supervisor so it can't get stuck.
+  const hrIds = _hrReviewerIds(empId);
+  if (hrIds.length > 0) row.status = 'hr_review';
+
   let saved;
   try {
     const { data, error } = await sb.from('vacation_requests').insert(row).select().single();
@@ -3021,28 +3125,11 @@ async function submitVacationRequest(empId) {
   if (!vacationRequestCache[empId]) vacationRequestCache[empId] = [];
   vacationRequestCache[empId].unshift(saved);
 
-  // Notify: this employee's own Supervisor/Approver (approver_id) plus anyone
-  // whose role holds approve_all_timesheets (Linda) — the same people who can
-  // act on the request in Approvals. Previously every Is Approver / manager
-  // employee was pinged for every request company-wide (e.g. Scott got
-  // Ballantine requests).
-  const _empHasCap = (e, cap) => {
-    if (e.roleId && typeof permissionRoles !== 'undefined' && permissionRoles.length) {
-      const r = permissionRoles.find(x => x.id === e.roleId);
-      if (r) return !!((r.capabilities || {})[cap]);
-    }
-    // Roleless fallback mirrors can() in auth.js: approve_all_timesheets follows manager level
-    return cap === 'approve_all_timesheets' && e.permissionLevel === 'manager';
-  };
-  const isEmpManager = (e) => _empHasCap(e, 'approve_all_timesheets');
-
+  // Notify whoever acts next: HR reviewers for hr_review, otherwise the
+  // employee's Supervisor/Approver (or Approve All holders if none is set).
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   const preview = `${emp.name} requested vacation: ${fmtD(startDate)} → ${fmtD(endDate)}||empId:${empId}`;
-  const notifyIds = [...new Set(
-    employees
-      .filter(e => e.isActive !== false && (e.id === emp.approverId || isEmpManager(e)))
-      .map(e => e.id)
-  )].filter(id => id !== empId); // don't notify the requester
+  const notifyIds = row.status === 'hr_review' ? hrIds : _vacSupervisorNotifyIds(emp);
 
   if (sb && notifyIds.length > 0) {
     try {
@@ -3081,27 +3168,63 @@ async function approveVacationRequest(reqId, empId) {
   const emp = employees.find(e => e.id === empId);
   if (!emp) return;
 
+  // Read the row fresh from the DB first: its current status decides whether
+  // this is the HR step or the supervisor step. Falls back to the cache. (The
+  // Approvals panel never seeds vacationRequestCache, so the cache alone used
+  // to leave req undefined and skip the calendar block and notification.)
+  let req = null;
+  try {
+    const { data } = await sb.from('vacation_requests').select('*').eq('id', reqId).single();
+    if (data) req = data;
+  } catch(e) { console.error('vacation approve req fetch:', e); }
+  if (!req) req = (vacationRequestCache[empId] || []).find(r => r.id === reqId) || null;
+  const _cached = (vacationRequestCache[empId] || []).find(r => r.id === reqId);
+  const nowIso = new Date().toISOString();
+  const fmtD0 = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+  // HR step. If the HR person is also this employee's supervisor, one click
+  // covers both steps and we fall through to the full approval below.
+  const hrUpdate = {};
+  if (req && req.status === 'hr_review') {
+    if (!canHrReviewTimeOff()) { toast('⚠ This request is waiting on HR review'); return; }
+    hrUpdate.hr_reviewed_by = currentEmployee?.id || null;
+    hrUpdate.hr_reviewed_at = nowIso;
+    const alsoSupervisor = emp.approverId && emp.approverId === currentEmployee?.id;
+    if (!alsoSupervisor) {
+      try {
+        const { error: hrErr } = await sb.from('vacation_requests')
+          .update({ status: 'pending', ...hrUpdate, updated_at: nowIso })
+          .eq('id', reqId);
+        if (hrErr) { toast('⚠ Error approving request: ' + hrErr.message); console.error('vacation HR approve error:', hrErr); return; }
+      } catch(e) { toast('⚠ Error approving request'); console.error('vacation HR approve exception:', e); return; }
+      if (_cached) Object.assign(_cached, { status: 'pending' }, hrUpdate);
+      const range = `${fmtD0(req.start_date)} → ${fmtD0(req.end_date)}`;
+      await _vacNotify(_vacSupervisorNotifyIds(emp), `${emp.name} requested vacation (HR approved): ${range}||empId:${empId}`);
+      const sup = emp.approverId && employees.find(e => e.id === emp.approverId);
+      await _vacNotify([empId], `Your vacation request (${range}) passed HR review and is waiting on ${sup ? sup.name.split(' ')[0] : 'your supervisor'}||empId:${empId}`);
+      toast('✅ HR approved — sent to ' + (sup ? sup.name : 'supervisor'));
+      _refreshVacationContexts(empId);
+      return;
+    }
+  }
+
+  // Final approval belongs to the Reports To person (owners if none is set).
+  if (!hrUpdate.hr_reviewed_by && !_canFinalApproveVacation(emp)) {
+    const sup = emp.approverId && employees.find(e => e.id === emp.approverId);
+    toast('⚠ Final approval is ' + (sup ? sup.name + '\'s' : 'the owners\'') + ' — this request reports to them');
+    return;
+  }
+
   // Step 1 — mark the request approved in vacation_requests
   try {
     const { error: updErr } = await sb.from('vacation_requests')
-      .update({ status: 'approved', approver_id: currentEmployee?.id || null, updated_at: new Date().toISOString() })
+      .update({ status: 'approved', approver_id: currentEmployee?.id || null, ...hrUpdate, updated_at: nowIso })
       .eq('id', reqId);
     if (updErr) { toast('⚠ Error approving request: ' + updErr.message); console.error('vacation approve update error:', updErr); return; }
   } catch(e) { toast('⚠ Error approving request'); console.error('vacation approve exception:', e); return; }
 
-  // Resolve the request row. Prefer the in-memory cache, but fall back to a
-  // direct DB fetch when it's empty — the Approvals panel
-  // (_renderApprovalsVacationTab) never seeds vacationRequestCache, so an
-  // approval from that surface used to leave req undefined, which silently
-  // skipped Step 2 (calendar block) and Step 3 (employee notification) below.
-  let req = (vacationRequestCache[empId] || []).find(r => r.id === reqId);
-  if (!req) {
-    try {
-      const { data } = await sb.from('vacation_requests').select('*').eq('id', reqId).single();
-      if (data) req = data;
-    } catch(e) { console.error('vacation approve req fetch:', e); }
-  }
   if (req) req.status = 'approved';
+  if (_cached && _cached !== req) Object.assign(_cached, { status: 'approved' }, hrUpdate);
 
   // Step 2 — create the calendar (schedule_blocks) entry. Do the upsert
   // directly here (instead of through window.schedSaveBlock) so we can
@@ -3235,15 +3358,26 @@ async function confirmRejectVacation(reqId, empId) {
   if (!sb) return;
   const note = document.getElementById('rejectVacNote-' + reqId)?.value.trim() || null;
 
+  // Same cache gap as approve: the Approvals panel doesn't seed the cache, so
+  // read the row from the DB or the employee never gets the rejection notice.
+  let req = (vacationRequestCache[empId] || []).find(r => r.id === reqId);
+  if (!req) {
+    try {
+      const { data } = await sb.from('vacation_requests').select('*').eq('id', reqId).single();
+      if (data) req = data;
+    } catch(e) { console.error('vacation reject req fetch:', e); }
+  }
+  const upd = { status: 'rejected', approver_note: note, updated_at: new Date().toISOString() };
+  if (req && req.status === 'hr_review') { upd.hr_reviewed_by = currentEmployee?.id || null; upd.hr_reviewed_at = upd.updated_at; }
+
   try {
     const { error: updErr } = await sb.from('vacation_requests')
-      .update({ status: 'rejected', approver_note: note, updated_at: new Date().toISOString() })
+      .update(upd)
       .eq('id', reqId);
     if (updErr) { toast('⚠ Error rejecting request: ' + updErr.message); console.error('vacation reject error:', updErr); return; }
   } catch(e) { toast('⚠ Error rejecting request'); console.error('vacation reject exception:', e); return; }
 
-  const req = (vacationRequestCache[empId] || []).find(r => r.id === reqId);
-  if (req) { req.status = 'rejected'; req.approver_note = note; }
+  if (req) Object.assign(req, upd);
 
   // Notify employee
   if (req) {

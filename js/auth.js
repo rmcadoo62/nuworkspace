@@ -56,6 +56,8 @@ function can(capability) {
     // employee's timesheet and time-off request, not just your own reports.
     // Roleless users keep the old permission_level behaviour.
     approve_all_timesheets: mgr,
+    // HR first step on vacation requests; role-only, no legacy default.
+    hr_review_time_off: false,
     view_cash_flow: false,
     view_rpt_bookings: false,
     view_rpt_salescat: false,
@@ -1384,7 +1386,7 @@ function _recomputeIsApprover() {
 // (login, View-As enter, View-As exit) so sidebar items match currentEmployee.
 function _applyIdentityNav() {
   const navApp = document.getElementById('navApprovals');
-  if (navApp) navApp.style.display = (isApprover || (typeof isManager === 'function' && isManager()) || (typeof can === 'function' && can('approve_purchases'))) ? 'flex' : 'none';
+  if (navApp) navApp.style.display = (isApprover || (typeof isManager === 'function' && isManager()) || (typeof can === 'function' && (can('approve_purchases') || can('hr_review_time_off')))) ? 'flex' : 'none';
   const navTs = document.getElementById('navTimesheetItem');
   if (navTs) navTs.style.display = (currentEmployee && currentEmployee.isOwner) ? 'none' : 'flex';
 

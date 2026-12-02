@@ -611,39 +611,60 @@ function _pendingTimesheetCountForApprover() {
     .length;
 }
 
-// Resolves which employee IDs the current user is responsible for approving.
-// approve_all_timesheets sees all active employees; everyone else sees only
-// those who have them as approverId. Excludes the current user from the set
-// (people don't approve their own requests in the queue).
+// Employee IDs whose vacation requests the current user approves at the final
+// (supervisor) step. Used only by the vacation queue and badge.
+//
+// The final vacation approval belongs to the employee's Reports To person.
+// approve_all_timesheets no longer covers time off (narrowed 12/2/2026 so the
+// HR first-step reviewer can't also give the final approval). Owners pick up
+// anyone with no Reports To set, so those requests still have somewhere to go.
+// Excludes the current user (people don't approve their own requests).
 function _approveeEmployeeIds() {
   if (!currentEmployee) return [];
-  const all = _canApproveAllTimesheets();
+  const owner = !!currentEmployee.isOwner;
   return employees
-    .filter(e => e.isActive !== false && e.id !== currentEmployee.id && (all || e.approverId === currentEmployee.id))
+    .filter(e => e.isActive !== false && e.id !== currentEmployee.id &&
+      (e.approverId === currentEmployee.id || (owner && !e.approverId)))
     .map(e => e.id);
 }
 
+// Counts requests waiting on the current user: 'pending' (supervisor step) for
+// their approvees, plus every 'hr_review' request (HR step) if they hold HR
+// Review Time Off, excluding their own.
 async function _fetchPendingVacationCount() {
   if (!sb || !currentEmployee) return 0;
   const ids = _approveeEmployeeIds();
-  if (ids.length === 0) return 0;
+  const hr = (typeof canHrReviewTimeOff === 'function') && canHrReviewTimeOff();
+  let total = 0;
   try {
-    const { count, error } = await sb.from('vacation_requests')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'pending')
-      .in('employee_id', ids);
-    if (error) { console.warn('[approvals] vacation count error:', error.message); return 0; }
-    return count || 0;
+    if (ids.length > 0) {
+      const { count, error } = await sb.from('vacation_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending')
+        .in('employee_id', ids);
+      if (error) console.warn('[approvals] vacation count error:', error.message);
+      else total += count || 0;
+    }
+    if (hr) {
+      const { count, error } = await sb.from('vacation_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'hr_review')
+        .neq('employee_id', currentEmployee.id);
+      if (error) console.warn('[approvals] HR vacation count error:', error.message);
+      else total += count || 0;
+    }
+    return total;
   } catch(e) {
     console.warn('[approvals] vacation count exception:', e);
-    return 0;
+    return total;
   }
 }
 
 async function updateApprovalsBadge() {
   const _mgr = (typeof isManager === 'function') && isManager();
   const _prAppr = (typeof can === 'function') && can('approve_purchases');
-  if ((!isApprover && !_mgr && !_prAppr) || !currentEmployee) return;
+  const _hrVac = (typeof canHrReviewTimeOff === 'function') && canHrReviewTimeOff();
+  if ((!isApprover && !_mgr && !_prAppr && !_hrVac) || !currentEmployee) return;
   const tsPending = _pendingTimesheetCountForApprover();
   // Refresh the cached vacation count, then sum for the badge total.
   _cachedPendingVacationCount = await _fetchPendingVacationCount();
@@ -1001,24 +1022,40 @@ async function _renderApprovalsVacationTab() {
   // Resolve approvee set the same way the badge count does so the tab and
   // the badge always agree on "what counts as mine to approve."
   const myEmpIds = _approveeEmployeeIds();
-  if (myEmpIds.length === 0) {
+  const meId = currentEmployee?.id;
+  const isHr = (typeof canHrReviewTimeOff === 'function') && canHrReviewTimeOff();
+  if (myEmpIds.length === 0 && !isHr) {
     content.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:20px 0">No employees are assigned to you for vacation approval.</div>';
     return;
   }
 
+  // Actionable by me: supervisor step for my approvees, HR step for anyone
+  // else if I hold HR Review Time Off. History also shows what I HR-reviewed.
+  const _canActOn = r =>
+    (r.status === 'pending' && myEmpIds.includes(r.employee_id)) ||
+    (r.status === 'hr_review' && isHr && r.employee_id !== meId);
+
   let pendingRows = [], historyRows = [];
   try {
-    const { data, error } = await sb.from('vacation_requests')
-      .select('*')
-      .in('employee_id', myEmpIds)
-      .order('created_at', { ascending: false });
-    if (error) {
-      content.innerHTML = '<div style="color:var(--red);font-size:13px;padding:20px 0">⚠ Could not load vacation requests: ' + error.message + '</div>';
+    const queries = [];
+    if (myEmpIds.length > 0) {
+      queries.push(sb.from('vacation_requests').select('*').in('employee_id', myEmpIds));
+    }
+    if (isHr) {
+      queries.push(sb.from('vacation_requests').select('*').eq('status', 'hr_review').neq('employee_id', meId));
+      queries.push(sb.from('vacation_requests').select('*').eq('hr_reviewed_by', meId));
+    }
+    const results = await Promise.all(queries);
+    const failed = results.find(r => r.error);
+    if (failed) {
+      content.innerHTML = '<div style="color:var(--red);font-size:13px;padding:20px 0">⚠ Could not load vacation requests: ' + failed.error.message + '</div>';
       return;
     }
-    const all = data || [];
-    pendingRows = all.filter(r => r.status === 'pending');
-    historyRows = all.filter(r => r.status !== 'pending');
+    const byId = new Map();
+    results.forEach(r => (r.data || []).forEach(row => byId.set(row.id, row)));
+    const all = [...byId.values()].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+    pendingRows = all.filter(_canActOn);
+    historyRows = all.filter(r => !_canActOn(r));
   } catch(e) {
     content.innerHTML = '<div style="color:var(--red);font-size:13px;padding:20px 0">⚠ Could not load vacation requests.</div>';
     console.error('[approvals] vacation load exception:', e);
@@ -1031,13 +1068,10 @@ async function _renderApprovalsVacationTab() {
   _repaintApprovalsBadges();
 
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  const statusColor = { pending: '#e8a234', approved: '#4caf7d', rejected: '#d04040' };
-  const statusLabel = { pending: '⏳ Pending', approved: '✓ Approved', rejected: '✗ Rejected' };
 
   const buildRow = (r, showActions) => {
-    const sc = statusColor[r.status] || '#888';
-    const sl = statusLabel[r.status] || r.status;
-    const days = Math.round((new Date(r.end_date) - new Date(r.start_date)) / 86400000) + 1;
+    const { color: sc, label: sl } = vacStatusMeta(r);
+    const days = vacationWorkdays(r.start_date, r.end_date);
     const reqEmp = employees.find(e => e.id === r.employee_id);
     return `
     <div data-req-id="${r.id}" style="display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--bg)">
@@ -1055,7 +1089,7 @@ async function _renderApprovalsVacationTab() {
       ${showActions ? `
       <div style="display:flex;gap:6px;flex-shrink:0">
         <button onclick="approveVacationRequest('${r.id}','${r.employee_id}')"
-          style="background:rgba(76,175,125,0.15);border:1px solid rgba(76,175,125,0.4);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:#4caf7d;cursor:pointer">✓ Approve</button>
+          style="background:rgba(76,175,125,0.15);border:1px solid rgba(76,175,125,0.4);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:#4caf7d;cursor:pointer">✓ ${r.status === 'hr_review' ? 'HR Approve' : 'Approve'}</button>
         <button onclick="openRejectVacForm('${r.id}','${r.employee_id}')"
           style="background:rgba(208,64,64,0.1);border:1px solid rgba(208,64,64,0.3);border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;color:var(--red);cursor:pointer">✗ Reject</button>
         <button onclick="deleteVacationRequest('${r.id}','${r.employee_id}')"
