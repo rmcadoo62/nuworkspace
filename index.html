@@ -134,6 +134,7 @@
     <div class="user-menu setup-menu" id="setupMenu" hidden>
       <div class="nav-item" id="navGearPermissions" style="display:none" onclick="openPermissionsPanel();_closeSetupMenu()"><span class="icon">&#x1F510;</span> Permissions</div>
       <div class="nav-item" id="navGearSchedSettings" style="display:none" onclick="openSchedSettingsPanel();_closeSetupMenu()"><span class="icon">&#x1F4C5;</span> Scheduler Settings</div>
+      <div class="nav-item" id="navGearCompanyHolidays" style="display:none" onclick="openCompanyHolidaysPanel();_closeSetupMenu()"><span class="icon">&#x1F3D6;&#xFE0F;</span> Company Holidays</div>
       <div class="nav-item" id="navGearTemplates" style="display:none" onclick="openTemplatesPanel(this);_closeSetupMenu()"><span class="icon">&#x1F4CB;</span> Templates</div>
       <div class="nav-item" id="navGearAuditLog" style="display:none" onclick="openAuditLogPanel(this);_closeSetupMenu()"><span class="icon">&#x1F4DD;</span> Audit Log</div>
       <div class="nav-item" id="navGearMergeClients" style="display:none" onclick="openMergeClientsPanel(this);_closeSetupMenu()"><span class="icon">&#x1F9F9;</span> Merge Duplicate Clients</div>
@@ -991,6 +992,19 @@
       </div>
     </div>
 
+    <!-- COMPANY HOLIDAYS PANEL (Setup tile; owners or edit_holidays) -->
+    <div class="view-panel" id="panel-company-holidays" style="flex-direction:column;overflow-y:auto;">
+      <div style="padding:32px 40px;max-width:860px;">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px;">
+          <button onclick="openSetupPanel(document.getElementById('navSetup'))" style="background:transparent;border:none;color:var(--muted);cursor:pointer;font-size:13px;padding:0;font-family:'DM Sans',sans-serif;">&#x2190; Setup</button>
+          <span style="color:var(--border)">|</span>
+          <div style="font-family:'DM Serif Display',serif;font-size:26px;color:var(--text);">&#x1F3D6;&#xFE0F; Company Holidays</div>
+        </div>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:32px;">Paid holiday schedule for NU Labs and Ballantine Labs.</div>
+        <div id="companyHolidaysPanelBody"></div>
+      </div>
+    </div>
+
     <!-- COMPANY DOCUMENTS PANEL -->
     <div class="view-panel" id="panel-company-docs" style="flex-direction:column;overflow-y:auto;">
       <div style="padding:32px 40px;max-width:900px;">
@@ -1586,7 +1600,7 @@
   <script src="js/version.js"></script>
   <script src="js/nulabs-session-storage.js"></script>
   <script src="js/supabase-client.js?v=20261110"></script> 
-  <script src="js/auth.js?v=20261201"></script>
+  <script src="js/auth.js?v=20261201c"></script>
   <script src="js/app.js"></script>
   <script src="js/pdf-viewer.js"></script>
   <script src="js/projects.js"></script>
@@ -1603,9 +1617,9 @@
   <script src="js/search.js"></script>
   <script src="js/chatter.js?v=20261110"></script>
   <script src="js/dm.js"></script>
-  <script src="js/admin.js?v=20261201"></script>
+  <script src="js/admin.js?v=20261201c"></script>
   <script src="js/scheduler.js"></script>
-  <script src="js/home.js"></script>
+  <script src="js/home.js?v=20261201c"></script>
   <script src="js/jobpack.js"></script>
   <script src="js/nav.js"></script>
   <script src="js/router.js?v=20261116"></script>

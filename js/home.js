@@ -891,10 +891,85 @@ function renderHolidaysCard(holidays) {
   }).join('');
 
   return `<div class="home-card home-hol-card">
-    <div class="home-card-title">📅 Upcoming Holidays</div>
+    <div class="home-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <span>📅 Upcoming Holidays</span>
+      <button onclick="openFullHolidaySchedule()" style="background:none;border:none;padding:0;cursor:pointer;font-family:inherit;font-size:11px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--amber);">Full schedule &rarr;</button>
+    </div>
     ${items || '<div class="home-card-empty">No holidays coming up</div>'}
   </div>`;
 }
+
+// ---- Full holiday schedule popup (current year + next year) ----
+// Reads company_holidays directly rather than getHolidays(): getHolidays falls
+// back to federal-rule dates for a year with no rows, which would show made-up
+// dates as the company schedule. A year with no rows shows "Not set yet".
+window.openFullHolidaySchedule = async function() {
+  let overlay = document.getElementById('homeHolModalOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'homeHolModalOverlay';
+    overlay.className = 'home-ann-modal-overlay';
+    document.body.appendChild(overlay);
+  }
+  const y1 = new Date().getFullYear(), y2 = y1 + 1;
+  const shell = (inner) => `
+    <div class="home-ann-modal" role="dialog" aria-modal="true" aria-labelledby="homeHolModalTitle" style="max-width:760px;width:94vw;">
+      <div class="home-ann-modal-header">
+        <div class="home-ann-modal-heading" id="homeHolModalTitle">Paid Holiday Schedule</div>
+        <button class="home-ann-modal-close" onclick="closeFullHolidaySchedule()" aria-label="Close">&#x2715;</button>
+      </div>
+      <div class="home-ann-modal-body" style="max-height:70vh;overflow-y:auto;">${inner}</div>
+    </div>`;
+  overlay.innerHTML = shell('<div class="home-card-empty">Loading&hellip;</div>');
+  overlay.classList.add('active');
+  overlay.onclick = (e) => { if (e.target === overlay) closeFullHolidaySchedule(); };
+  document.addEventListener('keydown', _holEscHandler);
+
+  let rows = [], failed = false;
+  try {
+    const { data, error } = await sb.from('company_holidays')
+      .select('year, holiday_date, name')
+      .in('year', [y1, y2])
+      .order('holiday_date', { ascending: true });
+    if (error) throw error;
+    rows = data || [];
+  } catch (e) { console.error('openFullHolidaySchedule:', e); failed = true; }
+
+  if (failed) {
+    overlay.innerHTML = shell('<div class="home-card-empty">Could not load the holiday schedule.</div>');
+    return;
+  }
+
+  const col = (yr) => {
+    const list = rows.filter(r => r.year === yr);
+    const body = list.length
+      ? list.map(r => {
+          const d = new Date(r.holiday_date + 'T00:00:00');
+          const dateStr = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+          return `<div style="display:flex;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px;">
+            <div style="flex:0 0 135px;color:var(--muted);">${_homeEsc(dateStr)}</div>
+            <div style="flex:1;color:var(--text);">${_homeEsc(r.name)}</div>
+          </div>`;
+        }).join('')
+      : '<div class="home-card-empty" style="padding:8px 0;">Not set yet</div>';
+    const count = list.length ? `<span style="font-weight:400;color:var(--muted);font-size:12px;"> &middot; ${list.length} holidays</span>` : '';
+    return `<div style="flex:1 1 300px;min-width:0;">
+      <div style="font-weight:700;font-size:15px;margin-bottom:6px;">${yr}${count}</div>
+      ${body}
+    </div>`;
+  };
+  overlay.innerHTML = shell(`<div style="display:flex;gap:28px;flex-wrap:wrap;">${col(y1)}${col(y2)}</div>`);
+};
+
+function _holEscHandler(e) {
+  if (e.key === 'Escape') closeFullHolidaySchedule();
+}
+
+window.closeFullHolidaySchedule = function() {
+  const overlay = document.getElementById('homeHolModalOverlay');
+  if (overlay) overlay.classList.remove('active');
+  document.removeEventListener('keydown', _holEscHandler);
+};
 
 // ---- Recent Chatter ----
 // Email follow-ups posted via the 📧 button on Project Info land in chatter

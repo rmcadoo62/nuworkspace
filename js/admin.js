@@ -161,6 +161,7 @@ function openSetupPanel(el) {
   if (can('manage_permissions')) tiles.push(tile('&#x1F510;','Permissions','Configure role-based access and user permissions.',"openPermissionsPanel()"));
   // Line 2: Scheduler Settings, Templates  
   if (can('manage_permissions')) tiles.push(tile('&#x1F4C5;','Scheduler Settings','Configure block colors and employee scheduler access.',"openSchedSettingsPanel()"));
+  if (chCanEdit()) tiles.push(tile('&#x1F3D6;&#xFE0F;','Company Holidays','Enter and update the paid holiday schedule.',"openCompanyHolidaysPanel()"));
   if (can('manage_templates')) tiles.push(tile('&#x1F4CB;','Templates','Manage onboarding checklists, compliance evidence, and content templates.',"openTemplatesPanel(document.getElementById('navSetup'))"));
   if (can('view_audit_log')) tiles.push(tile('&#x1F4DD;','Audit Log','View recent changes and configure tracked fields.',"openAuditLogPanel(document.getElementById('navSetup'))"));
   // Line 4: Merge Duplicate Clients
@@ -2593,6 +2594,7 @@ const CAPABILITY_DEFS = [
   { key: 'post_chatter',       label: 'Post in Chatter',       group: 'Communication' },
   { key: 'view_schedule',      label: 'View Scheduler',        group: 'Scheduler' },
   { key: 'edit_schedule',      label: 'Edit Scheduler',        group: 'Scheduler' },
+  { key: 'edit_holidays',      label: 'Edit Company Holidays', group: 'Scheduler' },
   { key: 'view_cmmc',          label: 'View CMMC Compliance',  group: 'Compliance' },
   { key: 'access_nuforce',     label: 'Access NUForce',        group: 'Apps' },
   { key: 'access_crr',         label: 'EMI Quote WU',          group: 'Apps' },
@@ -2864,7 +2866,6 @@ function renderSchedSettingsPanel() {
   }).join('');
 
   body.innerHTML = `
-    ${renderCompanyHolidaysCard()}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;">
       <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;">
         <div style="padding:14px 18px;background:var(--surface2);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
@@ -2883,27 +2884,23 @@ function renderSchedSettingsPanel() {
         <div style="padding:10px 18px;">${accessRows}</div>
       </div>
     </div>`;
-
-  // Kick off async load of the currently selected year's holidays into the
-  // Company Holidays section. This is fire-and-forget — the section initially
-  // shows a "Loading…" state and re-renders once data is back.
-  if (typeof window !== 'undefined' && window._companyHolidaysInit) {
-    window._companyHolidaysInit();
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // COMPANY HOLIDAYS — Setup UI
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// Self-contained section in Scheduler Settings (admin/owner-only) that
-// manages the `company_holidays` Supabase table. Architecture:
+// Its own Setup tile and panel (split out of Scheduler Settings 12/1/2026 so
+// Linda can maintain it without Manage Permissions). Manages the
+// `company_holidays` Supabase table. Architecture:
 //
 //   _chSt: in-memory working state for the currently-selected year.
 //          Edits accumulate here until "Save changes" commits the diff.
 //
+//   openCompanyHolidaysPanel():        Setup tile target; shows the panel
+//
 //   renderCompanyHolidaysCard():       returns the section HTML (called by
-//                                      renderSchedSettingsPanel)
+//                                      openCompanyHolidaysPanel)
 //
 //   window._companyHolidaysInit():     async; fetches selected year's rows
 //                                      from DB and re-renders the section
@@ -2919,8 +2916,28 @@ function renderSchedSettingsPanel() {
 //       stripes / employee card chips immediately see the new dates.
 //     - Re-fetch and re-render the section.
 //
-// Permission: hidden entirely unless currentEmployee.isOwner === true.
-// RLS will also reject writes from non-admins, so the gate is defense-in-depth.
+// Permission: owners, or anyone whose role has edit_holidays (Setup →
+// Permissions → "Edit Company Holidays"). RLS enforces the same rule
+// (migration 2026-12-01d_edit_holidays_permission.sql); this gate is
+// defense-in-depth.
+
+function chCanEdit() {
+  return !!(currentEmployee && (currentEmployee.isOwner || (typeof can === 'function' && can('edit_holidays'))));
+}
+
+function openCompanyHolidaysPanel() {
+  if (!chCanEdit()) return;
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.getElementById('navSetup')?.classList.add('active');
+  activeProjectId = null;
+  document.getElementById('topbarName').textContent = 'Company Holidays';
+  document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+  document.getElementById('panel-company-holidays').classList.add('active');
+  const body = document.getElementById('companyHolidaysPanelBody');
+  if (!body) return;
+  body.innerHTML = renderCompanyHolidaysCard();
+  window._companyHolidaysInit();
+}
 
 const _chSt = {
   year: null,
@@ -2930,9 +2947,8 @@ const _chSt = {
 };
 
 function renderCompanyHolidaysCard() {
-  // Hidden entirely for non-owners (RLS would block writes anyway,
-  // but no point rendering the UI).
-  if (!currentEmployee?.isOwner) return '';
+  // Hidden for anyone who can't edit (RLS would block writes anyway).
+  if (!chCanEdit()) return '';
 
   if (_chSt.year == null) _chSt.year = new Date().getFullYear();
   return `
@@ -2982,7 +2998,7 @@ window._chSetYear = async function(year) {
 };
 
 window._companyHolidaysInit = async function() {
-  if (!currentEmployee?.isOwner) return;
+  if (!chCanEdit()) return;
   if (_chSt.year == null) _chSt.year = new Date().getFullYear();
   const bodyEl = document.getElementById('chBody');
   if (!bodyEl) return;
@@ -3210,8 +3226,8 @@ function _chUpdateButtonState() {
 }
 
 window._chSave = async function() {
-  if (!currentEmployee?.isOwner) {
-    alert('Only owners can edit the holiday schedule.');
+  if (!chCanEdit()) {
+    alert('You do not have permission to edit the holiday schedule.');
     return;
   }
 
