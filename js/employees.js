@@ -16,10 +16,19 @@ const BALLANTINE_ACCRUAL_START = new Date('2026-04-12T00:00:00');
 const _isBallantineDept = (emp) => isBallantineEmp(emp);
 const _dropIsCreditable = (emp, dropDate) => !_isBallantineDept(emp) || dropDate >= BALLANTINE_ACCRUAL_START;
 
+// ===== SICK POLICY (confirmed with Linda, Dec 2026) =====
+// Full-time: +24h Jan 1 and +24h May 1. The sick bank is UNCAPPED and keeps
+// growing, and it covers sick days — but no more than SICK_YEAR_USE_CAP hours of
+// sick can be used in one anniversary year. Sick past that comes out of vacation.
+const SICK_YEAR_USE_CAP = 48;
+// Vacation: at each anniversary only VAC_CARRYOVER_CAP hours carry forward
+// (handbook 7.9); the balance can run over it during the year (use it or lose it).
+const VAC_CARRYOVER_CAP = 120;
+
 // ===== SICK ALLOTMENT AS-OF =====
-// Returns the cumulative sick allotment available as of `asOfDate` — i.e., opening
-// balance plus all creditable Jan 1 / May 1 drops that have occurred within the
-// anniversary year on or before that date, capped at 48h. Used by the chronological
+// Returns the sick bank available as of `asOfDate` — opening balance plus every
+// creditable Jan 1 / May 1 drop within the anniversary year on or before that
+// date (full 24h each; the bank is uncapped). Used by the chronological
 // overage walk so each sick entry is judged against the bank that existed on the day
 // it was taken, not against today's accumulated total. This is the fix for the
 // regression where a May 1 drop retroactively covered an April sick day and silently
@@ -32,13 +41,11 @@ function _sickAllotmentAsOf(asOfDate, opening, annivRange, emp) {
       const drop = new Date(y, mo, 1);
       if (drop > annivRange.start && drop <= annivRange.end &&
           drop <= asOfDate && _dropIsCreditable(emp, drop)) {
-        // Only cap NEW growth from this drop -- never reduce a balance already
-        // above 48h. (Math.min(48, running+24) used to do exactly that: any
-        // running value over 48 got forced back down to 48 the instant a new
-        // drop landed, silently erasing legitimately banked hours for anyone
-        // long-tenured. This is mathematically identical to the old formula
-        // for running <= 48, and only changes behavior above that line.)
-        running += Math.max(0, Math.min(24, 48 - running));
+        // Full 24h every drop. The old version capped growth at 48h, which made
+        // a bank over 48 cover unlimited sick and a bank under 48 grow too
+        // slowly. The 48h limit is now on USE per year (SICK_YEAR_USE_CAP),
+        // applied in the overage walks.
+        running += 24;
       }
     }
   }
@@ -807,7 +814,8 @@ function showEmpProfile(empId, annivOffset) {
     _chronoTaggedEntries = _sickEntries.map(e => {
       const entryDate = new Date(e.date + 'T00:00:00');
       const allotAsOf = _sickAllotmentAsOf(entryDate, sickOpeningBalance, _effectiveAnnivRange, emp);
-      const cap = Math.max(0, allotAsOf - _bankUsedRunning);
+      // Covered by the bank as of that day, but never more than 48h used this year
+      const cap = Math.max(0, Math.min(allotAsOf, SICK_YEAR_USE_CAP) - _bankUsedRunning);
       const bankHrs = Math.min(e.hrs, cap);
       const overageHrs = e.hrs - bankHrs;
       _bankUsedRunning += bankHrs;
@@ -872,6 +880,9 @@ function showEmpProfile(empId, annivOffset) {
   const vacBankBalance = vacOpeningBalance + vacAccrued - (used.vacation + sickOverage);
   const holidays = getHolidays(year);
   const approver = employees.find(e => e.id === emp.approverId);
+  // Full-time past the first year get the Time Off calendar + ledger in place
+  // of the old vacation/sick bars (same condition as _toInfo below).
+  const _ledgerMode = !!(_annivRange && !isPartTime && !_isFirstYearFT && _chronoTaggedEntries);
 
   const fmtDate = d => d ? new Date(d+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}) : '—';
   const yearsWorked = emp.hireDate ? ((new Date() - new Date(emp.hireDate+'T00:00:00')) / (365.25*24*60*60*1000)).toFixed(1) : null;
@@ -1216,9 +1227,13 @@ function showEmpProfile(empId, annivOffset) {
       </div>
     </div>
 
-    <!-- Time off section -->
+    <!-- Time off year calendar (filled by renderTimeOffYearGrid after render) -->
+    ${_annivRange ? `<div id="toYearGrid-${empId}"></div>` : ''}
+
+    <!-- Time off section. Full-time past the first year: the calendar + ledger
+         above replace the vacation/sick bars, so only Holidays shows here. -->
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px">
+      <div style="display:${_ledgerMode ? 'none' : 'flex'};align-items:center;gap:10px;margin-bottom:16px">
         <div style="font-size:13px;font-weight:700;color:var(--text)">🏖 Time Off</div>
         <div style="display:flex;align-items:center;gap:6px;margin-left:auto">
           <button onclick="showEmpProfile('${empId}', ${annivOffset - 1})" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:3px 8px;cursor:pointer;font-size:12px;color:var(--muted)">◀</button>
@@ -1229,7 +1244,7 @@ function showEmpProfile(empId, annivOffset) {
           <button onclick="showEmpProfile('${empId}', ${annivOffset + 1})" ${annivOffset >= 0 ? 'disabled' : ''} style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:3px 8px;font-size:12px;color:var(--muted);${annivOffset >= 0 ? 'opacity:.3;cursor:not-allowed' : 'cursor:pointer'}">▶</button>
         </div>
       </div>
-      <div style="display:grid;grid-template-columns:${isPartTime?'1fr':'1fr 1fr'};gap:20px">
+      <div style="display:${_ledgerMode ? 'none' : 'grid'};grid-template-columns:${isPartTime?'1fr':'1fr 1fr'};gap:20px">
         <!-- Vacation -->
         ${isPartTime ? '<div style="display:none">' : '<div>'}
           <div style="display:flex;justify-content:space-between;align-items:baseline">
@@ -1558,7 +1573,7 @@ function showEmpProfile(empId, annivOffset) {
         </div>
       </div>
       <!-- Holiday -->
-      <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
+      <div style="${_ledgerMode ? '' : 'margin-top:16px;padding-top:16px;border-top:1px solid var(--border)'}">
         <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px">
           <div style="font-size:12px;font-weight:600;color:var(--text)">Holidays</div>
           <div style="font-size:11px;color:var(--muted)">${used.holiday.toFixed(1)} hrs logged</div>
@@ -1618,6 +1633,49 @@ function showEmpProfile(empId, annivOffset) {
   // Scroll the pivot table so the current week lands at the right edge of the
   // visible scroll area (just left of the sticky YTD column). If you're viewing
   // a past anniversary year, no current week exists in view so we scroll to the end.
+  if (empProfileTab === 'profile' && _annivRange) {
+    // Hand the calendar the exact numbers the Time Off block below computed,
+    // so the two can never disagree. Bars only for full-time, past first year —
+    // the cases the chronological walk covers. For past anniversary years the
+    // opening balance isn't stored, so (like the block below) the bar uses the
+    // year's allotment as the total.
+    let _toInfo = null;
+    if (!isPartTime && !_isFirstYearFT && _chronoTaggedEntries) {
+      const vacDrops = [];
+      for (let q = 1; q <= 4; q++) {
+        const d = new Date(_annivRange.start); d.setMonth(d.getMonth() + q * 3);
+        vacDrops.push({ date: d, amt: vacAllotment / 4, received: d <= today });
+      }
+      const sickDrops = [];
+      for (let y = _annivRange.start.getFullYear(); y <= _annivRange.end.getFullYear(); y++) {
+        for (const mo of [0, 4]) {
+          const d = new Date(y, mo, 1);
+          if (d > _annivRange.start && d <= _annivRange.end && _dropIsCreditable(emp, d)) {
+            sickDrops.push({ date: d, amt: 24, received: d <= today });
+          }
+        }
+      }
+      const _pastYear = annivOffset !== 0;
+      _toInfo = {
+        pastYear: _pastYear,
+        vacOpening: _pastYear ? 0 : vacOpeningBalance,
+        vacAccrued: _pastYear ? vacAllotment : vacAccrued,
+        vacUsed: used.vacation,
+        sickOverage, vacLeft: vacBankBalance,
+        vacDrops, sickOpening: sickOpeningBalance, sickDrops,
+        sickBankUsed: _bankUsedTotal, sickBankLeft: sickBankBalance,
+        sickEntries: _chronoTaggedEntries,
+      };
+    }
+    // Part-time sick runs on the calendar year (NJ accrual), so their calendar
+    // and ledger use Jan 1 – Dec 31 of the year being viewed.
+    const _gridRange = isPartTime ? { start: new Date(year, 0, 1), end: new Date(year + 1, 0, 1) } : _annivRange;
+    renderTimeOffYearGrid(empId, _gridRange, _toInfo, {
+      partTime: isPartTime, annivOffset,
+      ptSickOpening: (isPartTime && annivOffset === 0) ? sickOpeningBalance : null,
+    });
+  }
+
   if (empProfileTab === 'profile') {
     setTimeout(() => {
       const table = document.getElementById('empPivot_' + empId);
@@ -2952,6 +3010,517 @@ window.deleteEmployee = async function(id) {
 };
 
 
+
+// ===== TIME OFF YEAR CALENDAR =====
+// One row per month across the employee's anniversary year, one cell per day.
+// Taken days come from the same timesheet overhead entries (tsData oh_ keys)
+// as the Weekly Hours table, so they always agree with its YTD totals.
+// Approved / pending vacation requests not yet on a timesheet are drawn as
+// outlined cells. Totals live in the Time Off block and Weekly Hours table.
+async function renderTimeOffYearGrid(empId, range, info, opts) {
+  const partTime = !!(opts && opts.partTime);
+  const host = document.getElementById('toYearGrid-' + empId);
+  if (!host || !range) return;
+  const ymd = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  const start = new Date(range.start); start.setHours(0,0,0,0);
+  const end = new Date(range.end); end.setHours(0,0,0,0);   // exclusive
+  const todayStr = ymd(new Date());
+
+  // Logged time off per day from timesheets: { 'YYYY-MM-DD': { V, S, H, P } }
+  const CATS = {
+    V: ['Vacation Time'],
+    S: ['Sick', 'Sick Time', '⬡ Sick Time'],
+    H: ['Holiday', 'Snow Day'],
+    P: ['Personal Time'],
+  };
+  const logged = {};
+  Object.keys(typeof tsData !== 'undefined' ? tsData : {}).forEach(key => {
+    if (!key.startsWith('oh_' + empId + '|')) return;
+    const weekKey = key.split('|')[1];
+    if (!weekKey) return;
+    const weekDate = new Date(weekKey + 'T00:00:00');
+    const oh = tsData[key] || {};
+    Object.entries(CATS).forEach(([code, names]) => {
+      names.forEach(cat => {
+        Object.entries(oh[cat] || {}).forEach(([di, hrs]) => {
+          const h = parseFloat(hrs) || 0;
+          if (h <= 0) return;
+          const d = new Date(weekDate); d.setDate(weekDate.getDate() + parseInt(di));
+          if (d < start || d >= end) return;
+          const k = ymd(d);
+          logged[k] = logged[k] || {};
+          logged[k][code] = (logged[k][code] || 0) + h;
+        });
+      });
+    });
+  });
+
+  // Company holidays in range (approved schedule)
+  const holidays = {};
+  for (let y = start.getFullYear(); y <= end.getFullYear(); y++) {
+    (getHolidays(y) || []).forEach(h => { holidays[h.date] = h.name; });
+  }
+
+  // Vacation requests: approved = planned, pending/hr_review = pending
+  const reqDays = {};
+  if (sb) {
+    try {
+      const { data } = await sb.from('vacation_requests')
+        .select('start_date,end_date,status')
+        .eq('employee_id', empId)
+        .in('status', ['approved', 'pending', 'hr_review'])
+        .lte('start_date', ymd(new Date(end.getTime() - 86400000)))
+        .gte('end_date', ymd(start));
+      (data || []).forEach(r => {
+        const d = new Date(r.start_date + 'T00:00:00');
+        const e = new Date(r.end_date + 'T00:00:00');
+        while (d <= e) {
+          const k = ymd(d);
+          if (r.status === 'approved' || !reqDays[k]) reqDays[k] = r.status === 'approved' ? 'planned' : 'pending';
+          d.setDate(d.getDate() + 1);
+        }
+      });
+    } catch (e) { console.warn('[time off grid] request load failed', e); }
+  }
+  if (!document.getElementById('toYearGrid-' + empId)) return; // navigated away
+
+  // Sick policy (per Russ/Linda, Dec 2026): the sick bank (carryover + drops)
+  // covers sick days, but no more than SICK_USE_CAP hours of sick can be used
+  // in one anniversary year. Anything past that comes out of vacation. The
+  // bank itself is uncapped and keeps growing.
+  const SICK_USE_CAP = 48;
+  const VAC_CARRY_CAP = 120; // handbook 7.9: up to three weeks carries to the next anniversary year
+  const sickSplit = {};
+  let yearUsed = 0, yearOver = 0;
+  if (info) {
+    // Past years: that year's opening bank isn't stored, so only the 48h cap applies.
+    const bankAsOf = dt => info.pastYear ? Infinity
+      : info.sickOpening + info.sickDrops.filter(d => d.date <= dt).reduce((a, d) => a + d.amt, 0);
+    (info.sickEntries || []).forEach(e => {
+      const avail = Math.max(0, bankAsOf(new Date(e.date + 'T00:00:00')) - yearUsed);
+      const capLeft = Math.max(0, SICK_USE_CAP - yearUsed);
+      const fromSick = Math.min(e.hrs, capLeft, avail);
+      const over = e.hrs - fromSick;
+      const why = over > 0 && capLeft <= avail ? 'cap' : 'bank';
+      yearUsed += fromSick; yearOver += over;
+      sickSplit[e.date] = { ...e, bankHrs: fromSick, overageHrs: over, why };
+    });
+  }
+  const dropsByDay = {};
+  if (info) {
+    info.vacDrops.forEach(d => { const k = ymd(d.date); (dropsByDay[k] = dropsByDay[k] || []).push({ t: 'Vacation', amt: d.amt, received: d.received }); });
+    info.sickDrops.forEach(d => { const k = ymd(d.date); (dropsByDay[k] = dropsByDay[k] || []).push({ t: 'Sick', amt: d.amt, received: d.received }); });
+  }
+  const OVER = '#d04040';
+
+  const COLOR = { V: '#3a7fd4', S: '#c07a1a', H: '#2e9e62', P: '#7c5cbf' };
+  const LABEL = { V: 'Vacation', S: 'Sick', H: 'Holiday', P: 'Personal' };
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const cellBase = 'height:22px;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;box-sizing:border-box;';
+  const cols = 'grid-template-columns:40px repeat(31,minmax(16px,1fr));';
+
+  let rowsHtml = `<div style="display:grid;${cols}gap:2px;margin-bottom:3px">
+    <div></div>${Array.from({length:31}, (_, i) => `<div style="text-align:center;font-size:9px;color:var(--muted)">${i+1}</div>`).join('')}
+  </div>`;
+
+  const lastDay = new Date(end.getTime() - 86400000);
+  let m = new Date(start.getFullYear(), start.getMonth(), 1);
+  while (m <= lastDay) {
+    const y = m.getFullYear(), mo = m.getMonth();
+    const dim = new Date(y, mo + 1, 0).getDate();
+    let cells = '';
+    for (let day = 1; day <= 31; day++) {
+      if (day > dim) { cells += '<div></div>'; continue; }
+      const d = new Date(y, mo, day);
+      const k = ymd(d);
+      if (d < start || d >= end) { cells += '<div></div>'; continue; }
+      const dow = d.getDay();
+      const weekend = dow === 0 || dow === 6;
+      const lg = logged[k];
+      let style = cellBase + 'background:' + (weekend ? 'var(--border)' : 'var(--surface2)') + ';border:1px solid transparent;';
+      let txt = '';
+      let tip = DOW[dow] + ' ' + MONTHS[mo] + ' ' + day + ', ' + y;
+      if (lg) {
+        // Biggest category for the day wins the cell; tooltip lists all.
+        const code = Object.keys(lg).sort((a, b) => lg[b] - lg[a])[0];
+        const hrs = lg[code];
+        let c = COLOR[code];
+        const sp = code === 'S' ? sickSplit[k] : null;
+        let bg;
+        if (sp && sp.overageHrs > 0 && sp.bankHrs > 0) {
+          // Part from the sick bank, part spilled to vacation
+          const bankPct = Math.round(sp.bankHrs / (sp.bankHrs + sp.overageHrs) * 100);
+          bg = `linear-gradient(to right, ${COLOR.S} ${bankPct}%, ${OVER} ${bankPct}%)`;
+          c = OVER;
+        } else if (sp && sp.overageHrs > 0) {
+          c = OVER;
+        }
+        if (!bg) bg = hrs >= 6 ? c : `linear-gradient(to top, ${c} 50%, ${weekend ? 'var(--border)' : 'var(--surface2)'} 50%)`;
+        style = cellBase + `background:${bg};color:#fff;border:1px solid ${c};`;
+        txt = code;
+        tip += ' — ' + Object.entries(lg).map(([c2, h]) => LABEL[c2] + ' ' + (+h.toFixed(2)) + 'h').join(', ');
+        if (sp) {
+          const why = sp.why === 'cap' ? 'over the 48h yearly limit' : 'sick bank empty';
+          tip += sp.overageHrs > 0
+            ? (sp.bankHrs > 0 ? ` (${+sp.bankHrs.toFixed(2)}h from sick bank, ${+sp.overageHrs.toFixed(2)}h ${why} — taken from vacation)` : ` (${why} — taken from vacation)`)
+            : ' (sick bank)';
+        }
+      } else if (holidays[k] && !weekend && !partTime) {
+        // Part-timers don't get paid holidays, so don't mark them on their calendar
+        style = cellBase + `background:rgba(46,158,98,0.15);color:#2e9e62;border:1px solid rgba(46,158,98,0.35);`;
+        txt = 'H';
+        tip += ' — ' + holidays[k];
+      } else if (reqDays[k] && !weekend) {
+        const planned = reqDays[k] === 'planned';
+        style = cellBase + `background:transparent;color:#3a7fd4;border:1.5px ${planned ? 'solid' : 'dashed'} ${planned ? '#3a7fd4' : 'rgba(58,127,212,0.55)'};`;
+        txt = planned ? 'V' : '';
+        tip += ' — Vacation ' + (planned ? 'approved' : 'requested, waiting on approval');
+      }
+      const drops = dropsByDay[k];
+      if (drops) {
+        const dropTxt = drops.map(x => (x.received ? '' : 'Upcoming: ') + '+' + (+x.amt.toFixed(2)) + 'h ' + x.t.toLowerCase() + ' drop').join(', ');
+        if (!lg && !(holidays[k] && !weekend)) {
+          const sick = drops.some(x => x.t === 'Sick');
+          const dc = sick ? COLOR.S : COLOR.V;
+          style = cellBase + `background:${drops.every(x => x.received) ? 'rgba(46,158,98,0.15)' : 'transparent'};color:${dc};border:1.5px ${drops.every(x => x.received) ? 'solid' : 'dashed'} #2e9e62;font-size:9px;`;
+          txt = '+' + Math.round(drops.reduce((a, x) => a + x.amt, 0));
+        } else {
+          style += 'outline:2px solid #2e9e62;outline-offset:-1px;';
+        }
+        tip += ' — ' + dropTxt;
+      }
+      if (k === todayStr) style += 'box-shadow:0 0 0 2px #39ff14, 0 0 6px 1px rgba(57,255,20,0.7);';
+      cells += `<div title="${tip.replace(/"/g, '&quot;')}" style="${style}">${txt}</div>`;
+    }
+    rowsHtml += `<div style="display:grid;${cols}gap:2px;margin-bottom:2px;align-items:center">
+      <div style="font-size:11px;font-weight:600;color:var(--muted)">${MONTHS[mo]}${mo === 0 || m.getTime() === new Date(start.getFullYear(), start.getMonth(), 1).getTime() ? ' <span style="font-weight:400;font-size:9px">' + String(y).slice(2) + '</span>' : ''}</div>
+      ${cells}
+    </div>`;
+    m = new Date(y, mo + 1, 1);
+  }
+
+  const sw = (bg, border, label) => `<span style="display:inline-flex;align-items:center;gap:5px;margin-right:14px"><span style="width:12px;height:12px;border-radius:3px;display:inline-block;box-sizing:border-box;background:${bg};border:${border}"></span>${label}</span>`;
+  const fmtR = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+  // ── Headline numbers (the ledger below has the detail) ──
+  let barsHtml = '';
+  if (info) {
+    const h = n => (+n.toFixed(1)) + 'h';
+    const vacSoFar = info.vacOpening + info.vacAccrued;
+    const vacUpcoming = info.vacDrops.filter(d => !d.received);
+    const vacUpAmt = vacUpcoming.reduce((a, d) => a + d.amt, 0);
+    const vacLeft = vacSoFar - info.vacUsed - yearOver;
+    const sickLeft = Math.max(0, SICK_USE_CAP - yearUsed);
+    const sickBank = info.sickOpening + info.sickDrops.filter(d => d.received).reduce((a, d) => a + d.amt, 0) - yearUsed;
+    const tile = (label, big, bigColor, sub) => `
+      <div style="flex:1;min-width:200px;background:var(--surface2);border-radius:8px;padding:10px 14px">
+        <div style="font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)">${label}</div>
+        <div style="font-size:20px;font-weight:700;color:${bigColor};margin-top:2px">${big}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">${sub}</div>
+      </div>`;
+    const vacTile = info.pastYear
+      ? tile('Vacation this year', h(info.vacUsed + yearOver) + ' used', 'var(--text)',
+          h(info.vacAccrued) + ' allotted' + (yearOver > 0 ? ` · includes <b style="color:${OVER}">${h(yearOver)}</b> of sick not covered by the sick bank` : ''))
+      : tile('Vacation balance', h(vacLeft), vacLeft < 0 ? OVER : COLOR.V,
+          (vacUpAmt > 0 ? '+' + h(vacUpAmt) + ' still to come this year' : 'All drops received') +
+          (yearOver > 0 ? ` · <b style="color:${OVER}">${h(yearOver)}</b> of sick taken from it` : ''));
+    const sickTile = tile('Sick used this year', h(yearUsed) + ' <span style="font-size:13px;color:var(--muted);font-weight:600">of ' + SICK_USE_CAP + 'h</span>',
+      yearOver > 0 ? OVER : COLOR.S,
+      (yearOver > 0 ? `<b style="color:${OVER}">+${h(yearOver)} not covered → from vacation</b>` : h(sickLeft) + ' left this year') +
+      (info.pastYear ? '' : ' · sick bank ' + h(sickBank)));
+    let warn = '';
+    if (!info.pastYear) {
+      const projected = vacLeft + vacUpAmt;   // balance at the anniversary if nothing more is used
+      if (projected > VAC_CARRY_CAP) {
+        const annivStr = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        warn = `<div style="margin-top:8px;padding:6px 10px;border-radius:6px;background:rgba(232,162,52,0.10);border:1px solid rgba(232,162,52,0.35);font-size:11px;color:var(--amber)">
+          ⚠ On track for ${h(projected)} at the anniversary. Only ${VAC_CARRY_CAP}h carries over — <b>${h(projected - VAC_CARRY_CAP)}</b> must be used by ${annivStr} or it's lost.</div>`;
+      }
+    }
+    barsHtml = `<div style="display:flex;gap:10px;flex-wrap:wrap">${vacTile}${sickTile}</div>${warn}<div style="height:16px"></div>`;
+  }
+
+  // Year arrows live here now (the old Time Off block is reduced to holidays)
+  const offset = (opts && opts.annivOffset) || 0;
+  const nav = info ? `
+      <div style="display:flex;align-items:center;gap:6px;margin-left:auto">
+        <button onclick="showEmpProfile('${empId}', ${offset - 1})" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:3px 8px;cursor:pointer;font-size:12px;color:var(--muted)">◀</button>
+        <div style="font-size:12px;font-weight:600;color:var(--text);min-width:190px;text-align:center">${fmtR(start)} – ${fmtR(lastDay)}${offset === 0 ? '<span style="font-size:10px;color:var(--green);margin-left:6px">Current</span>' : ''}</div>
+        <button onclick="showEmpProfile('${empId}', ${offset + 1})" ${offset >= 0 ? 'disabled' : ''} style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:3px 8px;font-size:12px;color:var(--muted);${offset >= 0 ? 'opacity:.4;cursor:default' : 'cursor:pointer'}">▶</button>
+      </div>`
+    : `<div style="font-size:11px;color:var(--muted);margin-left:auto">${fmtR(start)} – ${fmtR(lastDay)}</div>`;
+
+  host.innerHTML = `
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+      <div style="font-size:13px;font-weight:700;color:var(--text)">📅 Time Off</div>
+      ${nav}
+    </div>
+    ${barsHtml}
+    <div style="overflow-x:auto"><div style="min-width:640px">${rowsHtml}</div></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:12px;line-height:2">
+      ${sw(COLOR.V, '1px solid ' + COLOR.V, 'Vacation')}
+      ${sw(COLOR.S, '1px solid ' + COLOR.S, 'Sick')}
+      ${info ? sw(OVER, '1px solid ' + OVER, 'Sick not covered (bank empty or over 48h) — from vacation') : ''}
+      ${info ? sw('rgba(46,158,98,0.15)', '1.5px solid #2e9e62', 'Accrual drop') : ''}
+      ${sw(COLOR.P, '1px solid ' + COLOR.P, 'Personal')}
+      ${sw(COLOR.H, '1px solid ' + COLOR.H, 'Holiday taken')}
+      ${partTime ? '' : sw('rgba(46,158,98,0.15)', '1px solid rgba(46,158,98,0.35)', 'Company holiday')}
+      ${sw('linear-gradient(to top,#3a7fd4 50%,var(--surface2) 50%)', '1px solid #3a7fd4', 'Partial day')}
+      ${sw('transparent', '1.5px solid #3a7fd4', 'Approved, not taken yet')}
+      ${sw('transparent', '1.5px dashed rgba(58,127,212,0.55)', 'Requested')}
+      ${sw('var(--border)', '1px solid transparent', 'Weekend')}
+      ${sw('var(--surface2)', '2px solid #39ff14', 'Today')}
+      <span style="margin-left:4px">Hover a day for details.</span>
+    </div>
+  </div>
+  ${info ? _buildTimeOffLedger(empId, start, end, info, sickSplit) : ''}
+  ${partTime ? _buildPartTimeLedger(empId, start, end, opts.ptSickOpening) : ''}`;
+}
+
+// ===== PART-TIME LEDGER =====
+// Matches Linda's part-time sheets: calendar year, no vacation. Sick accrues
+// 1h for every 30h worked (project hours + non-PTO overhead), counted on the
+// running total so a week that crosses a 30h boundary earns the hour, up to
+// 40h of new accrual per year (NJ Earned Sick Leave; same rule as
+// getPartTimeSickAccrued and the rollover function). Usage over 40h in a year
+// is flagged. `opening` is the sick bank at Jan 1 — null for past years, which
+// aren't stored, so balances are hidden there.
+function _buildPartTimeLedger(empId, start, end, opening) {
+  const PT_SICK_CAP = 40;
+  const ymd = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  const fmt = n => (n == null || Math.abs(n) < 0.005) ? '' : (+n.toFixed(2)).toString();
+  const fmtBal = n => (+n.toFixed(2)).toString();
+  const sunday = d => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); x.setHours(0,0,0,0); return x; };
+  const todayWk = ymd(sunday(new Date()));
+  const showBal = opening != null;
+  const NON_WORK = ['Vacation Time', 'Sick', 'Sick Time', 'Holiday', 'Snow Day', 'Personal Time'];
+
+  let cumWorked = 0, accruedSoFar = 0, usedSoFar = 0, bal = opening || 0;
+  const tot = { worked: 0, paid: 0, hol: 0, acc: 0, used: 0 };
+  const rows = [];
+  for (let w = sunday(start); w < end; w.setDate(w.getDate() + 7)) {
+    const wk = ymd(w);
+    const wEnd = new Date(w); wEnd.setDate(w.getDate() + 6);
+    const inRange = d => d >= start && d < end;
+    let worked = 0, hol = 0, sick = 0, other = 0;
+    (tsData[empId + '|' + wk] || []).forEach(r => {
+      Object.entries((r && r.hours) || {}).forEach(([di, h]) => {
+        const d = new Date(w); d.setDate(w.getDate() + parseInt(di));
+        if (inRange(d)) worked += parseFloat(h) || 0;
+      });
+    });
+    Object.entries(tsData['oh_' + empId + '|' + wk] || {}).forEach(([cat, dayMap]) => {
+      const nc = String(cat).replace(/^\d+-/, '').replace(/^⬡\s*/, '').trim();
+      Object.entries(dayMap || {}).forEach(([di, h]) => {
+        const d = new Date(w); d.setDate(w.getDate() + parseInt(di));
+        if (!inRange(d)) return;
+        const hrs = parseFloat(h) || 0;
+        if (nc === 'Holiday' || nc === 'Snow Day') hol += hrs;
+        else if (nc === 'Sick' || nc === 'Sick Time') sick += hrs;
+        else if (NON_WORK.includes(nc)) other += hrs;
+        else worked += hrs;
+      });
+    });
+    const before = Math.min(PT_SICK_CAP, Math.floor(cumWorked / 30));
+    cumWorked += worked;
+    const after = Math.min(PT_SICK_CAP, Math.floor(cumWorked / 30));
+    const acc = after - before;
+    accruedSoFar += acc;
+    const overCap = Math.max(0, (usedSoFar + sick) - PT_SICK_CAP) - Math.max(0, usedSoFar - PT_SICK_CAP);
+    usedSoFar += sick;
+    bal += acc - sick;
+    tot.worked += worked; tot.paid += worked + hol + sick + other; tot.hol += hol; tot.acc += acc; tot.used += sick;
+    rows.push({ wk, wEnd: new Date(wEnd), worked, paid: worked + hol + sick + other, hol, acc, sick, overCap, bal,
+      future: wk > todayWk, current: wk === todayWk });
+  }
+
+  const th = (t, extra) => `<th style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);text-align:right;white-space:nowrap;border-bottom:1px solid var(--border);${extra || ''}">${t}</th>`;
+  const td = (v, extra) => `<td style="padding:4px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-size:11.5px;white-space:nowrap;${extra || ''}">${v}</td>`;
+  const sepL = 'border-left:1px solid var(--border);';
+  const SBG = 'rgba(192,122,26,0.07)';
+  const fmtWk = d => d.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: '2-digit' });
+
+  const body = rows.map(r => `<tr style="${r.current ? 'background:rgba(57,255,20,0.10);' : (r.future ? 'opacity:.6;' : '')}border-bottom:1px solid var(--surface2)">
+      ${td(fmtWk(r.wEnd), 'text-align:left;color:var(--text)')}
+      ${td(r.future ? '' : fmt(r.worked))}
+      ${td(r.future ? '' : fmt(r.paid))}
+      ${td(fmt(r.hol))}
+      ${td(r.acc ? `<span style="color:#2e9e62;font-weight:700">+${fmt(r.acc)}</span>` : '', sepL + 'background:' + SBG)}
+      ${td(r.overCap > 0 ? `<span title="${fmt(r.overCap)}h past the ${PT_SICK_CAP}h yearly limit" style="color:#d04040;font-weight:700">${fmt(r.sick)} ⚑</span>` : fmt(r.sick), 'background:' + SBG)}
+      ${showBal ? td(r.future ? '' : fmtBal(r.bal), 'background:' + SBG + ';font-weight:700') : ''}
+    </tr>`).join('');
+
+  const open = showBal ? `<tr style="background:var(--surface2)">
+      ${td('Previous year total', 'text-align:left;font-family:inherit;font-weight:700;color:var(--muted)')}
+      ${td('')}${td('')}${td('')}${td('', sepL)}${td('')}${td(fmtBal(opening), 'font-weight:700')}
+    </tr>` : '';
+  const totals = `<tr style="border-top:2px solid var(--border);background:var(--surface2)">
+      ${td('Total', 'text-align:left;font-family:inherit;font-weight:700')}
+      ${td(fmtBal(tot.worked), 'font-weight:700')}${td(fmtBal(tot.paid), 'font-weight:700')}${td(fmt(tot.hol), 'font-weight:700')}
+      ${td(fmt(tot.acc), sepL + 'font-weight:700')}${td(fmt(tot.used), 'font-weight:700')}${showBal ? td('') : ''}
+    </tr>`;
+
+  return `
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
+    <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
+      <div style="font-size:13px;font-weight:700;color:var(--text)">📒 Accrued Hours Ledger — Part Time</div>
+      <div style="font-size:11px;color:var(--muted);margin-left:auto">Calendar year · sick accrues 1h per 30h worked, up to ${PT_SICK_CAP}h a year${showBal ? '' : ' · past year: opening balance isn\'t stored'}</div>
+    </div>
+    <div style="overflow:auto;max-height:520px;border:1px solid var(--border);border-radius:8px">
+      <table style="border-collapse:collapse;width:100%">
+        <thead style="position:sticky;top:0;background:var(--surface);z-index:1">
+          <tr>
+            ${th('', 'border-bottom:none')}${th('Hours', 'border-bottom:none')}${th('Hours', 'border-bottom:none')}${th('', 'border-bottom:none')}
+            <th colspan="${showBal ? 3 : 2}" style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;color:#c07a1a;text-align:center;${sepL}background:${SBG}">Sick</th>
+          </tr>
+          <tr>
+            ${th('Week ending', 'text-align:left')}${th('Worked')}${th('Paid')}${th('Holiday')}
+            ${th('Accrued', sepL + 'background:' + SBG)}${th('Used', 'background:' + SBG)}${showBal ? th('Balance', 'background:' + SBG) : ''}
+          </tr>
+        </thead>
+        <tbody>${open}${body}${totals}</tbody>
+      </table>
+    </div>
+    <div style="font-size:10px;color:var(--muted);margin-top:8px">${tot.acc >= PT_SICK_CAP ? `Reached the ${PT_SICK_CAP}h accrual limit for the year · ` : ''}⚑ = sick past the ${PT_SICK_CAP}h yearly limit · green row = this week · faded rows = future weeks</div>
+  </div>`;
+}
+
+// ===== TIME OFF LEDGER =====
+// Mirrors Linda's paper/Excel accrued-hours ledger: one row per Sun–Sat week
+// of the anniversary year with hours worked/paid/holiday, vacation and sick
+// accrued/used, and running balances. Same data as the calendar above (tsData
+// overhead + project rows; drops and the sick split come from the calendar).
+// Sick hours past the 48h yearly limit are shown as vacation used, flagged,
+// the way Linda records them. Future weeks carry the scheduled drops forward.
+function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
+  const ymd = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  const fmt = n => (n == null || Math.abs(n) < 0.005) ? '' : (+n.toFixed(2)).toString();
+  const fmtBal = n => (+n.toFixed(2)).toString();
+  const sunday = d => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); x.setHours(0,0,0,0); return x; };
+  const todayWk = ymd(sunday(new Date()));
+  const showBal = !info.pastYear;   // past years: opening balance isn't stored
+  const WORK_SKIP = ['Vacation Time', 'Sick', 'Sick Time', 'Holiday', 'Snow Day', 'Personal Time'];
+
+  let vacBal = info.vacOpening, sickBal = info.sickOpening;
+  const tot = { worked: 0, paid: 0, hol: 0, vacAcc: 0, vacUsed: 0, sickAcc: 0, sickUsed: 0 };
+  const rows = [];
+  for (let w = sunday(start); w < end; w.setDate(w.getDate() + 7)) {
+    const wk = ymd(w);
+    const wEnd = new Date(w); wEnd.setDate(w.getDate() + 6);
+    const inRange = d => d >= start && d < end && d >= w && d <= wEnd;
+
+    // Hours from the timesheet, counting only days inside the anniversary year
+    let worked = 0, hol = 0, vacLogged = 0, personal = 0;
+    (tsData[empId + '|' + wk] || []).forEach(r => {
+      Object.entries((r && r.hours) || {}).forEach(([di, h]) => {
+        const d = new Date(w); d.setDate(w.getDate() + parseInt(di));
+        if (inRange(d)) worked += parseFloat(h) || 0;
+      });
+    });
+    Object.entries(tsData['oh_' + empId + '|' + wk] || {}).forEach(([cat, dayMap]) => {
+      const nc = String(cat).replace(/^\d+-/, '').replace(/^⬡\s*/, '').trim();
+      Object.entries(dayMap || {}).forEach(([di, h]) => {
+        const d = new Date(w); d.setDate(w.getDate() + parseInt(di));
+        if (!inRange(d)) return;
+        const hrs = parseFloat(h) || 0;
+        if (nc === 'Holiday' || nc === 'Snow Day') hol += hrs;
+        else if (nc === 'Vacation Time') vacLogged += hrs;
+        else if (nc === 'Personal Time') personal += hrs;
+        else if (!WORK_SKIP.includes(nc)) worked += hrs;
+      });
+    });
+    // Sick split for days in this week (from the calendar's walk)
+    let sickUsed = 0, sickOver = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(w); d.setDate(w.getDate() + i);
+      if (!inRange(d)) continue;
+      const sp = sickSplit[ymd(d)];
+      if (sp) { sickUsed += sp.bankHrs; sickOver += sp.overageHrs; }
+    }
+    const vacAcc = info.vacDrops.filter(x => inRange(x.date)).reduce((a, x) => a + x.amt, 0);
+    const sickAcc = info.sickDrops.filter(x => inRange(x.date)).reduce((a, x) => a + x.amt, 0);
+    const vacUsed = vacLogged + sickOver;
+    const paid = worked + hol + vacLogged + sickUsed + sickOver + personal;
+    vacBal += vacAcc - vacUsed;
+    sickBal += sickAcc - sickUsed;
+    tot.worked += worked; tot.paid += paid; tot.hol += hol;
+    tot.vacAcc += vacAcc; tot.vacUsed += vacUsed; tot.sickAcc += sickAcc; tot.sickUsed += sickUsed;
+    rows.push({ wk, wEnd: new Date(wEnd), worked, paid, hol, vacAcc, vacUsed, sickOver, vacBal, sickAcc, sickUsed, sickBal,
+      future: wk > todayWk, current: wk === todayWk });
+  }
+
+  const th = (t, extra) => `<th style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);text-align:right;white-space:nowrap;border-bottom:1px solid var(--border);${extra || ''}">${t}</th>`;
+  const td = (v, extra) => `<td style="padding:4px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-size:11.5px;white-space:nowrap;${extra || ''}">${v}</td>`;
+  const sepL = 'border-left:1px solid var(--border);';
+  const VBG = 'rgba(58,127,212,0.06)', SBG = 'rgba(192,122,26,0.07)';
+  const fmtWk = d => d.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: '2-digit' });
+
+  const body = rows.map(r => {
+    const rowBg = r.current ? 'background:rgba(57,255,20,0.10);' : (r.future ? 'opacity:.6;' : '');
+    const drop = (v, c) => v ? `<span style="color:${c};font-weight:700">+${fmt(v)}</span>` : '';
+    const vacUsedCell = r.sickOver > 0
+      ? `<span title="${fmt(r.sickOver)}h of this is sick not covered by the sick bank (bank empty or over the 48h yearly limit), charged to vacation" style="color:#d04040;font-weight:700">${fmt(r.vacUsed)} ⚑</span>`
+      : fmt(r.vacUsed);
+    return `<tr style="${rowBg}border-bottom:1px solid var(--surface2)">
+      ${td(fmtWk(r.wEnd), 'text-align:left;color:var(--text)')}
+      ${td(r.future ? '' : fmt(r.worked))}
+      ${td(r.future ? '' : fmt(r.paid))}
+      ${td(fmt(r.hol))}
+      ${td(drop(r.vacAcc, '#2e9e62'), sepL + 'background:' + VBG)}
+      ${td(vacUsedCell, 'background:' + VBG)}
+      ${showBal ? td(fmtBal(r.vacBal), 'background:' + VBG + ';font-weight:700;color:' + (r.vacBal < 0 ? '#d04040' : 'var(--text)')) : ''}
+      ${td(drop(r.sickAcc, '#2e9e62'), sepL + 'background:' + SBG)}
+      ${td(fmt(r.sickUsed), 'background:' + SBG)}
+      ${showBal ? td(fmtBal(r.sickBal), 'background:' + SBG + ';font-weight:700') : ''}
+      ${showBal ? td(fmtBal(r.vacBal + r.sickBal), sepL + 'font-weight:700') : ''}
+    </tr>`;
+  }).join('');
+
+  const open = showBal ? `<tr style="background:var(--surface2)">
+      ${td('Previous year total', 'text-align:left;font-family:inherit;font-weight:700;color:var(--muted)')}
+      ${td('')}${td('')}${td('')}
+      ${td('', sepL)}${td('')}${td(fmtBal(info.vacOpening), 'font-weight:700')}
+      ${td('', sepL)}${td('')}${td(fmtBal(info.sickOpening), 'font-weight:700')}
+      ${td(fmtBal(info.vacOpening + info.sickOpening), sepL + 'font-weight:700')}
+    </tr>` : '';
+  const totals = `<tr style="border-top:2px solid var(--border);background:var(--surface2)">
+      ${td('Total', 'text-align:left;font-family:inherit;font-weight:700')}
+      ${td(fmtBal(tot.worked), 'font-weight:700')}${td(fmtBal(tot.paid), 'font-weight:700')}${td(fmt(tot.hol), 'font-weight:700')}
+      ${td(fmt(tot.vacAcc), sepL + 'font-weight:700')}${td(fmt(tot.vacUsed), 'font-weight:700')}${showBal ? td('') : ''}
+      ${td(fmt(tot.sickAcc), sepL + 'font-weight:700')}${td(fmt(tot.sickUsed), 'font-weight:700')}${showBal ? td('') : ''}
+      ${showBal ? td('', sepL) : ''}
+    </tr>`;
+
+  return `
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
+    <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
+      <div style="font-size:13px;font-weight:700;color:var(--text)">📒 Accrued Hours Ledger</div>
+      <div style="font-size:11px;color:var(--muted);margin-left:auto">${showBal ? 'Same layout as Linda\'s accrued hours sheet · future weeks show scheduled drops' : 'Past year — opening balance isn\'t stored, so running balances aren\'t shown'}</div>
+    </div>
+    <div style="overflow:auto;max-height:520px;border:1px solid var(--border);border-radius:8px">
+      <table style="border-collapse:collapse;width:100%">
+        <thead style="position:sticky;top:0;background:var(--surface);z-index:1">
+          <tr>
+            ${th('', 'border-bottom:none')}${th('Hours', 'border-bottom:none')}${th('Hours', 'border-bottom:none')}${th('', 'border-bottom:none')}
+            <th colspan="${showBal ? 3 : 2}" style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;color:#3a7fd4;text-align:center;${sepL}background:${VBG}">Vacation</th>
+            <th colspan="${showBal ? 3 : 2}" style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;color:#c07a1a;text-align:center;${sepL}background:${SBG}">Sick</th>
+            ${showBal ? th('', sepL + 'border-bottom:none') : ''}
+          </tr>
+          <tr>
+            ${th('Week ending', 'text-align:left')}${th('Worked')}${th('Paid')}${th('Holiday')}
+            ${th('Accrued', sepL + 'background:' + VBG)}${th('Used', 'background:' + VBG)}${showBal ? th('Balance', 'background:' + VBG) : ''}
+            ${th('Accrued', sepL + 'background:' + SBG)}${th('Used', 'background:' + SBG)}${showBal ? th('Balance', 'background:' + SBG) : ''}
+            ${showBal ? th('Total', sepL) : ''}
+          </tr>
+        </thead>
+        <tbody>${open}${body}${totals}</tbody>
+      </table>
+    </div>
+    <div style="font-size:10px;color:var(--muted);margin-top:8px">⚑ = sick not covered by the sick bank (bank empty or over 48h a year), charged to vacation — hover for hours · green row = this week · faded rows = future weeks</div>
+  </div>`;
+}
 
 // ===== VACATION REQUESTS =====
 // ===== VACATION REQUESTS =====
@@ -5310,7 +5879,8 @@ function _computeTimeOffSummary(emp, annivOffset) {
     _sickEntries.forEach(e => {
       const entryDate = new Date(e.date + 'T00:00:00');
       const allotAsOf = _sickAllotmentAsOf(entryDate, sickOpeningBalance, _effectiveAnnivRange, emp);
-      const cap = Math.max(0, allotAsOf - _bankUsedRunning);
+      // Covered by the bank as of that day, but never more than 48h used this year
+      const cap = Math.max(0, Math.min(allotAsOf, SICK_YEAR_USE_CAP) - _bankUsedRunning);
       const bankHrs = Math.min(e.hrs, cap);
       _bankUsedRunning += bankHrs;
       _overageRunning  += (e.hrs - bankHrs);
