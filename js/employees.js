@@ -394,7 +394,33 @@ function vacStatusMeta(r) {
   return { color: '#888', label: r.status };
 }
 
-async function _vacNotify(ids, preview) {
+// Email via the send-notification edge function's generic 'purchase_notice'
+// type (subject + lines + link to Workspace). Best-effort: never blocks or
+// fails the approval itself.
+function _vacEmail(ids, subject, lines) {
+  if (!sb || !ids || !ids.length) return;
+  try {
+    sb.functions.invoke('send-notification', {
+      body: { type: 'purchase_notice', data: { recipientIds: ids, subject, lines: lines || [] } },
+    }).catch(e => console.warn('[vacation] email notice failed', e));
+  } catch (e) { console.warn('[vacation] email notice failed', e); }
+}
+
+// Plain-text lines describing a request, for emails.
+function _vacEmailLines(req, empName) {
+  const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const days = vacationWorkdays(req.start_date, req.end_date);
+  const lines = [
+    'Employee: ' + empName,
+    'Dates: ' + fmtD(req.start_date) + ' → ' + fmtD(req.end_date),
+    'Workdays: ' + days,
+  ];
+  if (req.notes) lines.push('Notes: ' + req.notes);
+  return lines;
+}
+
+async function _vacNotify(ids, preview, email) {
+  if (email) _vacEmail(ids, email.subject, email.lines);
   if (!sb || !ids || !ids.length) return;
   try {
     const { error } = await sb.from('chatter_notifs').insert(ids.map(nid => ({
@@ -3158,6 +3184,10 @@ async function submitVacationRequest(empId) {
     console.warn('Vacation request: no approver found to notify — set a Reports To on this employee. Employees:', employees.map(e => ({name:e.name, approverId:e.approverId, roleId:e.roleId})));
   }
 
+  _vacEmail(notifyIds,
+    `Vacation request from ${emp.name} — ` + (row.status === 'hr_review' ? 'waiting on HR review' : 'waiting on your approval'),
+    _vacEmailLines(saved || row, emp.name));
+
   cancelVacationForm(empId);
   renderVacReqList(empId);
   toast('✅ Vacation request submitted');
@@ -3199,9 +3229,12 @@ async function approveVacationRequest(reqId, empId) {
       } catch(e) { toast('⚠ Error approving request'); console.error('vacation HR approve exception:', e); return; }
       if (_cached) Object.assign(_cached, { status: 'pending' }, hrUpdate);
       const range = `${fmtD0(req.start_date)} → ${fmtD0(req.end_date)}`;
-      await _vacNotify(_vacSupervisorNotifyIds(emp), `${emp.name} requested vacation (HR approved): ${range}||empId:${empId}`);
       const sup = emp.approverId && employees.find(e => e.id === emp.approverId);
-      await _vacNotify([empId], `Your vacation request (${range}) passed HR review and is waiting on ${sup ? sup.name.split(' ')[0] : 'your supervisor'}||empId:${empId}`);
+      const lines = _vacEmailLines(req, emp.name);
+      await _vacNotify(_vacSupervisorNotifyIds(emp), `${emp.name} requested vacation (HR approved): ${range}||empId:${empId}`,
+        { subject: `Vacation request from ${emp.name} — waiting on your approval`, lines: lines.concat('HR approved by ' + (currentEmployee?.name || 'HR')) });
+      await _vacNotify([empId], `Your vacation request (${range}) passed HR review and is waiting on ${sup ? sup.name.split(' ')[0] : 'your supervisor'}||empId:${empId}`,
+        { subject: 'Your vacation request passed HR review', lines: lines.concat('Now waiting on ' + (sup ? sup.name : 'your supervisor') + ' for final approval.') });
       toast('✅ HR approved — sent to ' + (sup ? sup.name : 'supervisor'));
       _refreshVacationContexts(empId);
       return;
@@ -3297,6 +3330,8 @@ async function approveVacationRequest(reqId, empId) {
         created_at:    new Date().toISOString(),
       });
     } catch(e) {}
+    _vacEmail([empId], 'Your vacation has been approved',
+      _vacEmailLines(req, emp.name).concat('Approved by ' + (currentEmployee?.name || 'your supervisor') + '.'));
   }
 
   // Step 4 — honest toast, then re-render whichever surfaces are visible
@@ -3395,6 +3430,10 @@ async function confirmRejectVacation(reqId, empId) {
         created_at:    new Date().toISOString(),
       });
     } catch(e) {}
+    const rEmp = employees.find(e => e.id === empId);
+    _vacEmail([empId], 'Your vacation request was not approved',
+      _vacEmailLines(req, rEmp?.name || req.employee_name || '').concat(
+        'Not approved by ' + (currentEmployee?.name || 'your manager') + (note ? ': ' + note : '.')));
   }
 
   document.getElementById('rejectVacInline-' + reqId)?.remove();
