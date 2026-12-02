@@ -161,7 +161,7 @@ function openSetupPanel(el) {
   if (can('manage_permissions')) tiles.push(tile('&#x1F510;','Permissions','Configure role-based access and user permissions.',"openPermissionsPanel()"));
   // Line 2: Scheduler Settings, Templates  
   if (can('manage_permissions')) tiles.push(tile('&#x1F4C5;','Scheduler Settings','Configure block colors and employee scheduler access.',"openSchedSettingsPanel()"));
-  if (chCanEdit()) tiles.push(tile('&#x1F3D6;&#xFE0F;','Company Holidays','Enter and update the paid holiday schedule.',"openCompanyHolidaysPanel()"));
+  if (chCanView()) tiles.push(tile('&#x1F3D6;&#xFE0F;','Company Holidays','Enter and update the paid holiday schedule.',"openCompanyHolidaysPanel()"));
   if (can('manage_templates')) tiles.push(tile('&#x1F4CB;','Templates','Manage onboarding checklists, compliance evidence, and content templates.',"openTemplatesPanel(document.getElementById('navSetup'))"));
   if (can('view_audit_log')) tiles.push(tile('&#x1F4DD;','Audit Log','View recent changes and configure tracked fields.',"openAuditLogPanel(document.getElementById('navSetup'))"));
   // Line 4: Merge Duplicate Clients
@@ -2595,6 +2595,7 @@ const CAPABILITY_DEFS = [
   { key: 'view_schedule',      label: 'View Scheduler',        group: 'Scheduler' },
   { key: 'edit_schedule',      label: 'Edit Scheduler',        group: 'Scheduler' },
   { key: 'edit_holidays',      label: 'Edit Company Holidays', group: 'Scheduler' },
+  { key: 'approve_holidays',   label: 'Approve Company Holidays', group: 'Scheduler' },
   { key: 'view_cmmc',          label: 'View CMMC Compliance',  group: 'Compliance' },
   { key: 'access_nuforce',     label: 'Access NUForce',        group: 'Apps' },
   { key: 'access_crr',         label: 'EMI Quote WU',          group: 'Apps' },
@@ -2920,13 +2921,32 @@ function renderSchedSettingsPanel() {
 // Permissions → "Edit Company Holidays"). RLS enforces the same rule
 // (migration 2026-12-01d_edit_holidays_permission.sql); this gate is
 // defense-in-depth.
+//
+// Approval (migration 2026-12-01e_holiday_approval.sql): every change is a
+// proposal on its row (status pending_add / pending_change / pending_remove).
+// Editors Save, then "Send for approval"; approve_holidays holders (Jordan)
+// click "Approve all" (rpc approve_holiday_year) or "Send back" with a note.
+// Staff only ever see approved values; a year with nothing approved stays
+// hidden (RLS hides pending_add rows from everyone but editors/approvers).
 
 function chCanEdit() {
   return !!(currentEmployee && (currentEmployee.isOwner || (typeof can === 'function' && can('edit_holidays'))));
 }
+// Approvers (Jordan): approve_holidays. Owners can approve too (matches the
+// database rule, which allows app admins).
+function chCanApprove() {
+  return !!(currentEmployee && (currentEmployee.isOwner || (typeof can === 'function' && can('approve_holidays'))));
+}
+function chCanView() { return chCanEdit() || chCanApprove(); }
+
+// Open the page on a given year (used by the bell notice).
+window.openCompanyHolidaysYear = function(year) {
+  if (year) _chSt.year = parseInt(year, 10);
+  openCompanyHolidaysPanel();
+};
 
 function openCompanyHolidaysPanel() {
-  if (!chCanEdit()) return;
+  if (!chCanView()) return;
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.getElementById('navSetup')?.classList.add('active');
   activeProjectId = null;
@@ -2947,8 +2967,8 @@ const _chSt = {
 };
 
 function renderCompanyHolidaysCard() {
-  // Hidden for anyone who can't edit (RLS would block writes anyway).
-  if (!chCanEdit()) return '';
+  // Hidden for anyone who can't edit or approve (RLS would block writes anyway).
+  if (!chCanView()) return '';
 
   if (_chSt.year == null) _chSt.year = new Date().getFullYear();
   return `
@@ -2998,7 +3018,7 @@ window._chSetYear = async function(year) {
 };
 
 window._companyHolidaysInit = async function() {
-  if (!chCanEdit()) return;
+  if (!chCanView()) return;
   if (_chSt.year == null) _chSt.year = new Date().getFullYear();
   const bodyEl = document.getElementById('chBody');
   if (!bodyEl) return;
@@ -3006,13 +3026,20 @@ window._companyHolidaysInit = async function() {
   _chSt.loading = true;
   try {
     const { data, error } = await sb.from('company_holidays')
-      .select('id, year, holiday_date, name, sort_order')
+      .select('id, year, holiday_date, name, sort_order, status, new_date, new_name, submitted_at, return_note')
       .eq('year', _chSt.year)
       .order('holiday_date', { ascending: true });
     if (error) throw error;
+    // holiday_date/name on a row = what the editor shows and edits (the
+    // proposed value for a pending change). live_* = what everyone sees now.
     _chSt.rows = (data || []).map(r => ({
-      id: r.id, holiday_date: r.holiday_date, name: r.name,
-      sort_order: r.sort_order, _dirty: false, _new: false, _deleted: false
+      id: r.id,
+      holiday_date: r.status === 'pending_change' && r.new_date ? r.new_date : r.holiday_date,
+      name:         r.status === 'pending_change' && r.new_name ? r.new_name : r.name,
+      live_date: r.holiday_date, live_name: r.name,
+      sort_order: r.sort_order, status: r.status || 'approved',
+      submitted_at: r.submitted_at, return_note: r.return_note,
+      _dirty: false, _new: false, _deleted: false, _undoRemove: false,
     }));
     _chSt._original = JSON.parse(JSON.stringify(_chSt.rows));
   } catch (e) {
@@ -3026,23 +3053,69 @@ window._companyHolidaysInit = async function() {
 };
 
 function _chHasUnsavedChanges() {
-  if (_chSt.rows.some(r => r._new || r._dirty || r._deleted)) return true;
-  return false;
+  return _chSt.rows.some(r => r._new || r._dirty || r._deleted || r._undoRemove);
+}
+
+function _chFmtDate(iso) {
+  if (!iso) return '';
+  return new Date(iso + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function _chEsc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Status bar: what's pending for this year and the Send / Approve buttons.
+function _chStatusBar() {
+  const saved   = _chSt._original || [];
+  const pending = saved.filter(r => r.status !== 'approved');
+  const live    = saved.filter(r => r.status !== 'pending_add');
+  const yr = _chSt.year;
+  const btn = (label, onclick, bg, fg) =>
+    `<button onclick="${onclick}" style="padding:6px 14px;border-radius:6px;background:${bg};color:${fg};border:${bg === 'transparent' ? '1px solid var(--border)' : 'none'};font-size:12px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;">${label}</button>`;
+  const box = (color, text, buttons) => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;margin-bottom:14px;border-radius:8px;border:1px solid var(--border);border-left:4px solid ${color};background:var(--surface2);font-size:12px;">
+      <div style="line-height:1.5;">${text}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">${buttons || ''}</div>
+    </div>`;
+
+  if (!saved.length) return '';
+  if (!pending.length) return box('var(--green)', `All ${saved.length} holidays for ${yr} are approved and showing to everyone.`, '');
+
+  const n = pending.length;
+  const what = `${n} change${n === 1 ? '' : 's'} waiting for approval`;
+  const hiddenNote = live.length === 0
+    ? ` The ${yr} schedule is hidden from staff until it is approved.`
+    : ` Everyone still sees the approved ${yr} schedule until then.`;
+  const note = pending.find(r => r.return_note)?.return_note;
+  const sentAt = pending.every(r => r.submitted_at) ? pending[0].submitted_at : null;
+
+  let text = `<strong>${what}.</strong>${hiddenNote}`;
+  if (note) text += `<br><span style="color:var(--red);">Sent back: ${_chEsc(note)}</span>`;
+  else if (sentAt) text += `<br><span style="color:var(--muted);">Sent for approval ${new Date(sentAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.</span>`;
+
+  let buttons = '';
+  if (chCanEdit() && !sentAt) buttons += btn('Send for approval', 'window._chSubmit()', 'var(--amber)', '#0e0e0f');
+  if (chCanApprove()) {
+    buttons += btn(`&#x2713; Approve all (${n})`, 'window._chApproveAll()', 'var(--green)', '#fff');
+    buttons += btn('Send back', 'window._chSendBack()', 'transparent', 'var(--text)');
+  }
+  return box(note ? 'var(--red)' : 'var(--amber)', text, buttons);
 }
 
 function _chRenderBody() {
   const bodyEl = document.getElementById('chBody');
   if (!bodyEl) return;
+  const ro = !chCanEdit();
 
-  // Visible rows = everything not marked deleted, sorted by date
-  const visible = _chSt.rows.filter(r => !r._deleted).slice().sort((a, b) =>
-    (a.holiday_date || '').localeCompare(b.holiday_date || '')
-  );
-
-  const isEmpty = visible.length === 0;
+  // Visible rows = everything except unsaved/pending-add rows deleted locally.
+  // A live row marked for removal stays visible (struck through).
+  const visible = _chSt.rows.filter(r => !(r._deleted && (r._new || r.status === 'pending_add')))
+    .slice().sort((a, b) => (a.holiday_date || '').localeCompare(b.holiday_date || ''));
+  const counted = visible.filter(r => !(r._deleted || (r.status === 'pending_remove' && !r._undoRemove)));
 
   let seedRow = '';
-  if (isEmpty) {
+  if (visible.length === 0 && !ro) {
     seedRow = `
       <div style="padding:18px;background:var(--surface2);border:1px dashed var(--border);border-radius:8px;text-align:center;margin-bottom:14px;">
         <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">No holidays configured for ${_chSt.year}.</div>
@@ -3053,48 +3126,78 @@ function _chRenderBody() {
             style="padding:6px 14px;border-radius:6px;background:var(--surface);color:var(--text);border:1px solid var(--border);font-size:12px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif;">&#x1F4CB; Duplicate from ${_chSt.year - 1}</button>
         </div>
       </div>`;
+  } else if (visible.length === 0) {
+    seedRow = `<div style="font-size:13px;color:var(--muted);padding:8px 0;">No holidays entered for ${_chSt.year}.</div>`;
   }
 
-  const rowsHtml = visible.map((r, idx) => {
-    // Use the row's index into the full _chSt.rows array so handlers can find
-    // the right object even after sorting/filtering.
+  const inputStyle = "background:var(--surface2);border:1.5px solid var(--border);border-radius:6px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:12px;padding:5px 8px;outline:none;";
+  const tag = (text, color) => `<span style="font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:${color};white-space:nowrap;">${text}</span>`;
+
+  const rowsHtml = visible.map(r => {
     const realIdx = _chSt.rows.indexOf(r);
+    const removing = (r.status === 'pending_remove' && !r._undoRemove) || (r._deleted && !r._new && r.status !== 'pending_add');
+    const isLive = !r._new && r.status !== 'pending_add';
+    const changed = isLive && !removing && (r.holiday_date !== r.live_date || r.name !== r.live_name);
+
+    let status = '';
+    if (r._new) status = tag('New &middot; unsaved', 'var(--amber)');
+    else if (removing) status = tag(r.status === 'pending_remove' ? 'Removal pending' : 'Remove &middot; unsaved', 'var(--red)');
+    else if (r.status === 'pending_add') status = tag('New &middot; pending', 'var(--amber)');
+    else if (changed) status = tag('Change pending', 'var(--amber)');
+
+    const was = changed
+      ? `<div style="grid-column:1 / -1;font-size:11px;color:var(--muted);margin-top:-2px;">Live now: ${_chEsc(_chFmtDate(r.live_date))} &middot; ${_chEsc(r.live_name)}</div>`
+      : '';
+
+    const dis = (ro || removing) ? 'disabled' : '';
+    const strike = removing ? 'text-decoration:line-through;opacity:.6;' : '';
+    let action = '';
+    if (!ro) {
+      action = removing && isLive
+        ? `<button onclick="window._chUndoRemove(${realIdx})" title="Keep this holiday"
+             style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:11px;cursor:pointer;height:28px;padding:0 6px;">Undo</button>`
+        : `<button onclick="window._chDeleteRow(${realIdx})" title="Remove this holiday"
+             style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--red);font-size:14px;cursor:pointer;height:28px;display:flex;align-items:center;justify-content:center;">&times;</button>`;
+    }
+
     return `
-      <div style="display:grid;grid-template-columns:160px 1fr 36px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);">
-        <input type="date" value="${r.holiday_date || ''}"
-          onchange="window._chEditDate(${realIdx}, this.value)"
-          style="background:var(--surface2);border:1.5px solid var(--border);border-radius:6px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:12px;padding:5px 8px;outline:none;" />
-        <input type="text" value="${(r.name || '').replace(/"/g,'&quot;')}" placeholder="Holiday name"
-          oninput="window._chEditName(${realIdx}, this.value)"
-          style="background:var(--surface2);border:1.5px solid var(--border);border-radius:6px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:12px;padding:5px 8px;outline:none;width:100%;" />
-        <button onclick="window._chDeleteRow(${realIdx})" title="Remove this holiday"
-          style="background:transparent;border:1px solid var(--border);border-radius:6px;color:var(--red);font-size:14px;cursor:pointer;height:28px;display:flex;align-items:center;justify-content:center;">&times;</button>
+      <div style="display:grid;grid-template-columns:160px 1fr 130px 44px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);">
+        <input type="date" value="${r.holiday_date || ''}" ${dis}
+          onchange="window._chEditDate(${realIdx}, this.value)" style="${inputStyle}${strike}" />
+        <input type="text" value="${_chEsc(r.name || '')}" placeholder="Holiday name" ${dis}
+          oninput="window._chEditName(${realIdx}, this.value)" style="${inputStyle}width:100%;${strike}" />
+        <div>${status}</div>
+        <div>${action}</div>
+        ${was}
       </div>`;
   }).join('');
 
-  const dirtyCount = _chSt.rows.filter(r => r._new || r._dirty || r._deleted).length;
+  const dirtyCount = _chSt.rows.filter(r => r._new || r._dirty || r._deleted || r._undoRemove).length;
   const dirtyBadge = dirtyCount > 0
     ? `<span style="font-size:11px;color:var(--amber);margin-left:8px;">&middot; ${dirtyCount} unsaved change${dirtyCount===1?'':'s'}</span>`
     : '';
 
   bodyEl.innerHTML = `
+    ${_chStatusBar()}
     ${seedRow}
     ${visible.length > 0 ? `
-      <div style="display:grid;grid-template-columns:160px 1fr 36px;gap:10px;padding:0 0 8px 0;font-size:10px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);">
-        <div>Date</div>
-        <div>Name</div>
-        <div></div>
+      <div style="display:grid;grid-template-columns:160px 1fr 130px 44px;gap:10px;padding:0 0 8px 0;font-size:10px;font-weight:600;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);">
+        <div>Date</div><div>Name</div><div>Status</div><div></div>
       </div>
       ${rowsHtml}
     ` : ''}
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;">
-      <button onclick="window._chAddRow()"
-        style="padding:6px 14px;border-radius:6px;background:transparent;color:var(--text);border:1px dashed var(--border);font-size:12px;cursor:pointer;font-family:'DM Sans',sans-serif;">+ Add holiday</button>
-      <div style="font-size:11px;color:var(--muted);">${visible.length} holiday${visible.length===1?'':'s'}${dirtyBadge}</div>
+      ${ro ? '<span></span>' : `<button onclick="window._chAddRow()"
+        style="padding:6px 14px;border-radius:6px;background:transparent;color:var(--text);border:1px dashed var(--border);font-size:12px;cursor:pointer;font-family:'DM Sans',sans-serif;">+ Add holiday</button>`}
+      <div id="chCountLine" style="font-size:11px;color:var(--muted);">${counted.length} holiday${counted.length===1?'':'s'}${dirtyBadge}</div>
     </div>
     <div style="margin-top:10px;font-size:11px;color:var(--muted);line-height:1.5;">
-      The holiday list flows through to the Home page upcoming-holidays card, the Scheduler calendar stripes, the employee card chips, and the timesheet PTO accrual logic. Changes take effect after Save and a page refresh.
+      Changes are saved as proposals. After saving, click <strong>Send for approval</strong>; nothing goes live until it is approved.
+      Approved holidays flow through to the Home page holidays card and full schedule, the Scheduler calendar stripes, the employee card chips, and the timesheet PTO accrual logic.
     </div>`;
+
+  const saveBtn = document.getElementById('chSaveBtn');
+  if (saveBtn) saveBtn.style.display = ro ? 'none' : '';
 }
 
 window._chEditDate = function(idx, val) {
@@ -3117,24 +3220,28 @@ window._chDeleteRow = function(idx) {
   const r = _chSt.rows[idx];
   if (!r) return;
   if (r._new) {
-    // New row not yet saved → just drop it from the array
-    _chSt.rows.splice(idx, 1);
+    _chSt.rows.splice(idx, 1);   // never saved → just drop it
   } else {
-    r._deleted = true;
+    r._deleted = true;           // pending add → deleted on save; live row → marked for removal on save
+    r._undoRemove = false;
   }
+  _chRenderBody();
+};
+
+window._chUndoRemove = function(idx) {
+  const r = _chSt.rows[idx];
+  if (!r) return;
+  if (r._deleted) { r._deleted = false; }                // unsaved removal → just cancel it
+  else if (r.status === 'pending_remove') { r._undoRemove = true; }
   _chRenderBody();
 };
 
 window._chAddRow = function() {
   // Default the new row's date to Jan 1 of the selected year so the date
   // input has a meaningful starting value; user changes it immediately.
-  const defaultDate = _chSt.year + '-01-01';
   _chSt.rows.push({
-    id: null,
-    holiday_date: defaultDate,
-    name: '',
-    sort_order: null,
-    _new: true, _dirty: false, _deleted: false,
+    id: null, holiday_date: _chSt.year + '-01-01', name: '', sort_order: null, status: 'pending_add',
+    _new: true, _dirty: false, _deleted: false, _undoRemove: false,
   });
   _chRenderBody();
 };
@@ -3152,11 +3259,8 @@ window._chAutoSeed = function() {
   _chSt.rows = seed
     .filter(h => h.date.startsWith(yearStr))
     .map(h => ({
-      id: null,
-      holiday_date: h.date,
-      name: h.name,
-      sort_order: null,
-      _new: true, _dirty: false, _deleted: false,
+      id: null, holiday_date: h.date, name: h.name, sort_order: null, status: 'pending_add',
+      _new: true, _dirty: false, _deleted: false, _undoRemove: false,
     }));
   _chRenderBody();
 };
@@ -3165,34 +3269,28 @@ window._chDuplicatePrior = async function() {
   const priorYear = _chSt.year - 1;
   try {
     const { data, error } = await sb.from('company_holidays')
-      .select('holiday_date, name, sort_order')
+      .select('holiday_date, name, sort_order, status')
       .eq('year', priorYear)
       .order('holiday_date', { ascending: true });
     if (error) throw error;
-    if (!data || data.length === 0) {
-      alert('No holidays found for ' + priorYear + '. Nothing to duplicate.');
+    const rows = (data || []).filter(r => r.status !== 'pending_add');
+    if (rows.length === 0) {
+      alert('No approved holidays found for ' + priorYear + '. Nothing to duplicate.');
       return;
     }
-    // Shift each holiday_date forward by exactly one year.
-    // Note: this preserves the calendar date (Jul 4 → Jul 4) but NOT the
-    // observed-day shift. After duplication, the admin should review the
-    // list because what was "Independence Day (observed)" on Fri Jul 3, 2026
-    // shouldn't be on Sat Jul 3, 2027 — it should be on the new observed day.
-    // We surface this with a warning.
-    _chSt.rows = data.map(r => {
-      const [yStr, m, d] = r.holiday_date.split('-');
-      const newDate = (_chSt.year) + '-' + m + '-' + d;
+    // Shift each holiday_date forward by exactly one year. This keeps the
+    // calendar date (Jul 4 → Jul 4) but NOT the observed-day shift, so the
+    // list needs a review before saving. We surface this with a warning.
+    _chSt.rows = rows.map(r => {
+      const [, m, d] = r.holiday_date.split('-');
       return {
-        id: null,
-        holiday_date: newDate,
-        name: r.name,
-        sort_order: r.sort_order,
-        _new: true, _dirty: false, _deleted: false,
+        id: null, holiday_date: _chSt.year + '-' + m + '-' + d, name: r.name, sort_order: r.sort_order,
+        status: 'pending_add', _new: true, _dirty: false, _deleted: false, _undoRemove: false,
       };
     });
     _chRenderBody();
     setTimeout(() => alert(
-      'Duplicated ' + data.length + ' holidays from ' + priorYear + '. ' +
+      'Duplicated ' + rows.length + ' holidays from ' + priorYear + '. ' +
       'Please review — dates were shifted forward one year as-is; if any ' +
       'were "observed" dates that need re-shifting for the new calendar, ' +
       'edit them before saving.'
@@ -3204,25 +3302,15 @@ window._chDuplicatePrior = async function() {
 };
 
 function _chUpdateButtonState() {
-  // Update the dirty badge without re-rendering the entire body
-  const bodyEl = document.getElementById('chBody');
-  if (!bodyEl) return;
-  // Find the dirty span and update it. Cheaper than full re-render and
-  // keeps the user's text-input focus intact while typing.
-  const dirtyCount = _chSt.rows.filter(r => r._new || r._dirty || r._deleted).length;
-  // For simplicity just patch the count line (last summary div is the one with "holiday" count)
-  // If we can't find it, fall through silently — full re-render isn't worth it.
-  const summaryDivs = bodyEl.querySelectorAll('div');
-  for (const d of summaryDivs) {
-    if (d.textContent && /\d+ holiday/i.test(d.textContent) && d.style && d.style.fontSize === '11px') {
-      const visible = _chSt.rows.filter(r => !r._deleted).length;
-      d.innerHTML = visible + ' holiday' + (visible === 1 ? '' : 's') +
-        (dirtyCount > 0
-          ? `<span style="font-size:11px;color:var(--amber);margin-left:8px;">&middot; ${dirtyCount} unsaved change${dirtyCount===1?'':'s'}</span>`
-          : '');
-      break;
-    }
-  }
+  // Patch just the count line so typing keeps focus.
+  const line = document.getElementById('chCountLine');
+  if (!line) return;
+  const dirtyCount = _chSt.rows.filter(r => r._new || r._dirty || r._deleted || r._undoRemove).length;
+  const counted = _chSt.rows.filter(r => !(r._deleted || (r.status === 'pending_remove' && !r._undoRemove))).length;
+  line.innerHTML = counted + ' holiday' + (counted === 1 ? '' : 's') +
+    (dirtyCount > 0
+      ? `<span style="font-size:11px;color:var(--amber);margin-left:8px;">&middot; ${dirtyCount} unsaved change${dirtyCount===1?'':'s'}</span>`
+      : '');
 }
 
 window._chSave = async function() {
@@ -3231,9 +3319,9 @@ window._chSave = async function() {
     return;
   }
 
-  // Validate before any DB writes
-  const visible = _chSt.rows.filter(r => !r._deleted);
-  for (const r of visible) {
+  // Rows that will exist after save (removals excluded)
+  const keep = _chSt.rows.filter(r => !r._deleted && !(r.status === 'pending_remove' && !r._undoRemove));
+  for (const r of keep) {
     if (!r.holiday_date || !/^\d{4}-\d{2}-\d{2}$/.test(r.holiday_date)) {
       alert('A row has an invalid or empty date. Please fix before saving.');
       return;
@@ -3249,11 +3337,8 @@ window._chSave = async function() {
       return;
     }
   }
-  // Check for duplicate dates within the visible set (the table has a unique
-  // constraint on (year, holiday_date) — catch this before the DB does for a
-  // clearer error message)
   const seen = new Set();
-  for (const r of visible) {
+  for (const r of keep) {
     if (seen.has(r.holiday_date)) {
       alert('Duplicate date: ' + r.holiday_date + '. Each holiday must have a unique date.');
       return;
@@ -3263,47 +3348,52 @@ window._chSave = async function() {
 
   const btn = document.getElementById('chSaveBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  const upd = async (id, patch, label) => {
+    const { error } = await sb.from('company_holidays').update(patch).eq('id', id);
+    if (error) throw new Error(label + ': ' + error.message);
+  };
 
   try {
-    // Deletes first
-    const toDelete = _chSt.rows.filter(r => r._deleted && r.id);
-    for (const r of toDelete) {
-      const { error } = await sb.from('company_holidays').delete().eq('id', r.id);
-      if (error) throw new Error('Delete failed for "' + r.name + '": ' + error.message);
+    for (const r of _chSt.rows) {
+      if (r._new) continue;
+      const isLive = r.status !== 'pending_add';
+      if (r._deleted) {
+        if (!isLive) {
+          const { error } = await sb.from('company_holidays').delete().eq('id', r.id);
+          if (error) throw new Error('Delete failed for "' + r.name + '": ' + error.message);
+        } else if (r.status !== 'pending_remove') {
+          await upd(r.id, { status: 'pending_remove', submitted_at: null }, 'Remove failed for "' + r.live_name + '"');
+        }
+        continue;
+      }
+      if (r._undoRemove) {
+        await upd(r.id, { status: 'approved' }, 'Undo failed for "' + r.live_name + '"');
+        // A row that also had edits falls through to the change below
+      }
+      if (!r._dirty) continue;
+      const name = r.name.trim();
+      if (!isLive) {
+        await upd(r.id, { holiday_date: r.holiday_date, name, submitted_at: null }, 'Update failed for "' + name + '"');
+      } else if (r.holiday_date === r.live_date && name === r.live_name) {
+        await upd(r.id, { status: 'approved' }, 'Update failed for "' + name + '"');   // edited back to live values
+      } else {
+        await upd(r.id, {
+          status: 'pending_change',
+          new_date: r.holiday_date !== r.live_date ? r.holiday_date : null,
+          new_name: name !== r.live_name ? name : null,
+          submitted_at: null,
+        }, 'Update failed for "' + name + '"');
+      }
     }
 
-    // Updates
-    const toUpdate = _chSt.rows.filter(r => r._dirty && !r._deleted && !r._new && r.id);
-    for (const r of toUpdate) {
-      const { error } = await sb.from('company_holidays').update({
-        holiday_date: r.holiday_date,
-        name: r.name.trim(),
-        sort_order: r.sort_order,
-      }).eq('id', r.id);
-      if (error) throw new Error('Update failed for "' + r.name + '": ' + error.message);
-    }
-
-    // Inserts
     const toInsert = _chSt.rows
       .filter(r => r._new && !r._deleted)
-      .map(r => ({
-        year: _chSt.year,
-        holiday_date: r.holiday_date,
-        name: r.name.trim(),
-        sort_order: r.sort_order,
-      }));
+      .map(r => ({ year: _chSt.year, holiday_date: r.holiday_date, name: r.name.trim(), sort_order: r.sort_order }));
     if (toInsert.length > 0) {
       const { error } = await sb.from('company_holidays').insert(toInsert);
       if (error) throw new Error('Insert failed: ' + error.message);
     }
 
-    // Invalidate the in-memory holidays cache so Home card / scheduler stripes
-    // / employee card chips immediately see the new data on next render.
-    if (typeof window.invalidateHolidaysCache === 'function') {
-      await window.invalidateHolidaysCache(_chSt.year).catch(()=>{});
-    }
-
-    // Reload our local working state from DB
     await window._companyHolidaysInit();
 
     if (btn) {
@@ -3323,6 +3413,86 @@ window._chSave = async function() {
       '\n\nThe holiday list may be partially saved. Reload the page to see the current state.');
     if (btn) { btn.disabled = false; btn.textContent = 'Save changes'; }
   }
+};
+
+// ---- Approval: send, approve all, send back ----
+// People to notify: employees whose role holds the capability.
+function _chPeopleWith(cap) {
+  const roles = (typeof permissionRoles !== 'undefined' && permissionRoles) || [];
+  const emps  = (typeof employees !== 'undefined' && employees) || [];
+  return emps.filter(e => e.isActive !== false &&
+    roles.some(r => r.id === e.roleId && r.capabilities && r.capabilities[cap]));
+}
+
+// Bell + email. Bell preview ends ||holidays:<year> so a click opens this page.
+async function _chNotify(people, text, subject) {
+  const me = currentEmployee;
+  const ids = people.map(e => e.id).filter(id => id && id !== me?.id);
+  for (const id of ids) {
+    try {
+      await sb.from('chatter_notifs').insert({
+        employee_id: id, proj_id: null, msg_id: null,
+        from_name: me?.name || 'Workspace', from_initials: me?.initials || 'W', from_color: me?.color || '#888',
+        preview: String(text).slice(0, 240) + '||holidays:' + _chSt.year, is_read: false, created_at: new Date().toISOString(),
+      });
+    } catch (e) { console.warn('[holidays] bell notice failed', e); }
+  }
+  if (ids.length) {
+    try {
+      await sb.functions.invoke('send-notification', {
+        body: { type: 'purchase_notice', data: { recipientIds: ids, subject, lines: [text] } },
+      });
+    } catch (e) { console.warn('[holidays] email notice failed', e); }
+  }
+}
+
+window._chSubmit = async function() {
+  if (!chCanEdit()) return;
+  if (_chHasUnsavedChanges()) { alert('Save your changes first, then send them for approval.'); return; }
+  const n = (_chSt._original || []).filter(r => r.status !== 'approved').length;
+  if (!n) return;
+  const { error } = await sb.from('company_holidays')
+    .update({ submitted_at: new Date().toISOString(), return_note: null })
+    .eq('year', _chSt.year).neq('status', 'approved');
+  if (error) { alert('Could not send for approval: ' + error.message); return; }
+  const who = currentEmployee?.name || 'Someone';
+  await _chNotify(_chPeopleWith('approve_holidays'),
+    `${who} sent the ${_chSt.year} holiday schedule for approval (${n} change${n === 1 ? '' : 's'}).`,
+    `${_chSt.year} holiday schedule needs your approval`);
+  if (typeof toast === 'function') toast('✓ Sent for approval');
+  await window._companyHolidaysInit();
+};
+
+window._chApproveAll = async function() {
+  if (!chCanApprove()) return;
+  if (_chHasUnsavedChanges()) { alert('There are unsaved edits on this page. Save or reload before approving.'); return; }
+  const n = (_chSt._original || []).filter(r => r.status !== 'approved').length;
+  if (!confirm(`Approve all ${n} pending change${n === 1 ? '' : 's'} to the ${_chSt.year} holiday schedule? They go live for everyone.`)) return;
+  const { error } = await sb.rpc('approve_holiday_year', { p_year: _chSt.year });
+  if (error) { alert('Approve failed: ' + error.message); return; }
+  if (typeof window.invalidateHolidaysCache === 'function') {
+    await window.invalidateHolidaysCache(_chSt.year).catch(() => {});
+  }
+  const who = currentEmployee?.name || 'Someone';
+  await _chNotify(_chPeopleWith('edit_holidays'),
+    `${who} approved the ${_chSt.year} holiday schedule.`,
+    `${_chSt.year} holiday schedule approved`);
+  if (typeof toast === 'function') toast('✓ ' + _chSt.year + ' holidays approved');
+  await window._companyHolidaysInit();
+};
+
+window._chSendBack = async function() {
+  if (!chCanApprove()) return;
+  const note = prompt('What needs fixing? (sent back with the schedule)');
+  if (note === null) return;
+  const { error } = await sb.rpc('return_holiday_year', { p_year: _chSt.year, p_note: note });
+  if (error) { alert('Send back failed: ' + error.message); return; }
+  const who = currentEmployee?.name || 'Someone';
+  await _chNotify(_chPeopleWith('edit_holidays'),
+    `${who} sent back the ${_chSt.year} holiday schedule${note.trim() ? ': ' + note.trim() : '.'}`,
+    `${_chSt.year} holiday schedule sent back`);
+  if (typeof toast === 'function') toast('Sent back');
+  await window._companyHolidaysInit();
 };
 
 // Helper exposed for _chBuildYearOptions: list years currently in the

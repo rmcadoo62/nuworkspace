@@ -1205,7 +1205,7 @@ function applyPermissions() {
   const gearCaps = {
     navGearPermissions:   can('manage_permissions'),
     navGearSchedSettings: can('manage_permissions'),
-    navGearCompanyHolidays: !!(currentEmployee && (currentEmployee.isOwner || can('edit_holidays'))),
+    navGearCompanyHolidays: !!(currentEmployee && (currentEmployee.isOwner || can('edit_holidays') || can('approve_holidays'))),
     navGearTemplates:     can('manage_templates'),
     navGearAuditLog:      can('view_audit_log'),
     navGearMergeClients:  can('manage_employees') || isManager(),
@@ -1226,7 +1226,7 @@ function applyPermissions() {
   if (navCmmc) navCmmc.style.display = can('view_cmmc') ? 'flex' : 'none';
 
   // Setup nav — show if user has any admin capability
-  const hasAnySetup = can('view_setup') || can('view_audit_log') || can('manage_employees') || can('manage_permissions') || can('edit_holidays');
+  const hasAnySetup = can('view_setup') || can('view_audit_log') || can('manage_employees') || can('manage_permissions') || can('edit_holidays') || can('approve_holidays');
   const navSetup = document.getElementById('navSetup');
   if (navSetup) navSetup.style.display = hasAnySetup ? 'flex' : 'none';
   // Audit log nav (no longer in sidebar, but keep for compat)

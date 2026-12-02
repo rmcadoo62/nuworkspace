@@ -269,6 +269,7 @@ async function loadHolidaysFromDB(year) {
       const { data, error } = await sb.from('company_holidays')
         .select('name, holiday_date, sort_order')
         .eq('year', year)
+        .neq('status', 'pending_add')   // approved schedule only (editors can read pending rows)
         .order('holiday_date', { ascending: true });
       if (error) throw error;
       if (data && data.length > 0) {

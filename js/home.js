@@ -930,6 +930,7 @@ window.openFullHolidaySchedule = async function() {
     const { data, error } = await sb.from('company_holidays')
       .select('year, holiday_date, name')
       .in('year', [y1, y2])
+      .neq('status', 'pending_add')   // approved schedule only (editors can read pending rows)
       .order('holiday_date', { ascending: true });
     if (error) throw error;
     rows = data || [];
