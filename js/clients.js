@@ -58,21 +58,30 @@ function renderShippingGlobal() {
 
   const inHouseCount   = articleStore.filter(a => a.status === 'in_house').length;
   const inStorageCount = articleStore.filter(a => a.status === 'in_storage').length;
-  const archivedCount  = articleStore.filter(isArchived).length;
   const totalCount     = articleStore.length;
-
-  // Active = anything except archived
-  const visible = _showArchivedShipping
-    ? [...articleStore]
-    : articleStore.filter(a => !isArchived(a));
-
-  // Sort: in_house → in_storage → shipped, then by received date desc within each group
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const statusRank = { in_house: 0, in_storage: 1, shipped: 2 };
-  visible.sort((a,b) => {
-    const ra = statusRank[a.status] ?? 3, rb = statusRank[b.status] ?? 3;
-    if (ra !== rb) return ra - rb;
-    return (b.receivedDate||'').localeCompare(a.receivedDate||'');
+
+  // A delivery that brought 2+ items shows as ONE row (its items sit underneath);
+  // a single item stays a plain row. Receipts: js/receiving.js.
+  const perReceipt = {};
+  articleStore.forEach(a => { if (a.receiptId) (perReceipt[a.receiptId] = perReceipt[a.receiptId] || []).push(a); });
+  const units = [], seenR = {};
+  articleStore.forEach(a => {
+    const grp = a.receiptId ? perReceipt[a.receiptId] : null;
+    if (grp && grp.length > 1) {
+      if (!seenR[a.receiptId]) { seenR[a.receiptId] = { kind: 'delivery', rid: a.receiptId, items: grp }; units.push(seenR[a.receiptId]); }
+    } else units.push({ kind: 'item', a });
   });
+  // A delivery archives only once every item on it has shipped 30+ days ago.
+  const unitArchived = u => u.kind === 'item' ? isArchived(u.a) : u.items.every(isArchived);
+  const unitRank = u => u.kind === 'item' ? (statusRank[u.a.status] ?? 3) : Math.min(...u.items.map(i => statusRank[i.status] ?? 3));
+  const unitDate = u => (u.kind === 'item' ? u.a : u.items[0]).receivedDate || '';
+  const archivedCount = units.filter(unitArchived).reduce((n, u) => n + (u.kind === 'item' ? 1 : u.items.length), 0);
+
+  // Sort: in_house -> in_storage -> shipped, then by received date desc within each group
+  const visibleUnits = units.filter(u => _showArchivedShipping || !unitArchived(u))
+    .sort((a, b) => (unitRank(a) - unitRank(b)) || unitDate(b).localeCompare(unitDate(a)));
 
   // Build the status badge for a row.
   const statusBadge = a => {
@@ -82,27 +91,64 @@ function renderShippingGlobal() {
     if (isArchived(a))             return '<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border)">🗄 Archived</span>';
     return '<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border)">🚚 Shipped</span>';
   };
+  // 📎 file counts are filled in after the table paints (_shipLoadAttCounts).
+  const clip = (type, id, icon, title, onclick) => `<span data-att-type="${type}" data-att-id="${id}" data-att-icon="${icon}" title="${title}" ${onclick ? `onclick="event.stopPropagation();${onclick}"` : ''} style="display:none;margin-left:8px;font-size:10.5px;font-weight:600;color:var(--muted);${onclick ? 'cursor:pointer;' : ''}"></span>`;
+  const editBtn = (onclick, label) => `<button onclick="${onclick}" style="background:transparent;border:1.5px solid var(--border);border-radius:6px;color:var(--muted);font-size:11px;padding:4px 10px;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s;white-space:nowrap" onmouseover="this.style.borderColor='var(--amber-dim)';this.style.color='var(--amber)'" onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--muted)'">${label}</button>`;
+  const th = 'padding:10px 14px;font-size:12px;color:var(--muted)';
 
-  const rows = visible.length === 0
+  // One item (plain row, or an indented row under its delivery).
+  const itemRow = (a, child) => {
+    const proj = projects.find(p => p.id === a.projId);
+    const archived = isArchived(a);
+    const style = `border-bottom:1px solid var(--border);${archived ? 'opacity:0.6;' : ''}${child ? 'background:var(--surface2);' : ''}`;
+    return `<tr style="${style}" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background='${child ? 'var(--surface2)' : ''}'">
+      <td style="padding:10px 14px">${statusBadge(a)}</td>
+      <td style="padding:10px 14px 10px ${child ? 36 : 14}px;font-size:13.5px;font-weight:500;color:var(--text)">${child ? '<span style="color:var(--muted);margin-right:6px">&#x21B3;</span>' : ''}${esc(a.desc)}${a.receiptId && !child ? clip('receipt', a.receiptId, '&#x1F4CE;', 'Delivery paperwork (bill of lading) — click to open the receipt', `openReceiptModal({receiptId:'${a.receiptId}'})`) : ''}${clip('test_article', a._id, '&#x1F5BC;', 'Files attached to this item')}</td>
+      ${child ? '<td></td><td></td><td></td><td></td>' : `
+      <td style="padding:10px 14px;font-size:12px;">${proj ? `<span onclick="navToProject('${a.projId}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${proj.emoji} ${proj.name}</span>` : '—'}</td>
+      <td style="${th}">${esc(a.clientName) || (proj ? '' : '—')}</td>
+      <td style="${th};font-family:'JetBrains Mono',monospace">${fmt(a.receivedDate)}</td>
+      <td style="${th}">${esc(a.receivedBy)||'—'}</td>`}
+      <td style="${th};font-family:'JetBrains Mono',monospace">${a.shippedDate ? fmt(a.shippedDate) : '—'}</td>
+      <td style="${th}">${esc(a.carrier)||'—'}</td>
+      <td style="padding:6px 10px;text-align:right">${editBtn(`openArticleModal('${a._id}','${a.projId}')`, '&#x270E; Edit')}</td>
+    </tr>`;
+  };
+
+  // One delivery: shipment-level row with the bill of lading paperclip.
+  const isOpen = u => _shipOpen[u.rid] !== undefined ? _shipOpen[u.rid] : u.items.some(i => i.status !== 'shipped');
+  const deliveryRow = u => {
+    const items = u.items, f = items[0], open = isOpen(u);
+    const projIds = [...new Set(items.map(i => i.projId).filter(Boolean))];
+    const pr = projIds.length === 1 ? projects.find(p => p.id === projIds[0]) : null;
+    const projCell = projIds.length > 1 ? '<span style="color:var(--muted)">Multiple jobs</span>'
+      : pr ? `<span onclick="navToProject('${pr.id}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${pr.emoji} ${pr.name}</span>` : '—';
+    const cnt = k => items.filter(i => i.status === k).length;
+    const chip = (n, label, bg, fg, bd) => n ? `<span style="display:inline-block;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;margin:1px 4px 1px 0;background:${bg};color:${fg};border:1px solid ${bd}">${n} ${label}</span>` : '';
+    const status = chip(cnt('in_house'), '📦 In House', 'rgba(46,158,98,0.15)', '#2e9e62', 'rgba(46,158,98,0.3)')
+      + chip(cnt('in_storage'), '🗃 In Storage', 'rgba(232,162,52,0.15)', '#e8a234', 'rgba(232,162,52,0.3)')
+      + chip(cnt('shipped'), '🚚 Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)');
+    const shippedN = cnt('shipped');
+    const names = items.map(i => esc(i.desc)).join(' · ');
+    return `<tr style="border-bottom:1px solid var(--border);${items.every(isArchived) ? 'opacity:0.6;' : ''}cursor:pointer" onclick="_shipToggle('${u.rid}')"
+        onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
+      <td style="padding:10px 14px;box-shadow:inset 3px 0 0 var(--amber-dim)">${status}</td>
+      <td style="padding:10px 14px;font-size:13.5px;font-weight:600;color:var(--text)">
+        <span style="color:var(--muted);display:inline-block;width:14px">${open ? '&#x25BE;' : '&#x25B8;'}</span>Delivery &middot; ${items.length} items${clip('receipt', u.rid, '&#x1F4CE;', 'Bill of lading / delivery paperwork — click to open the receipt', `openReceiptModal({receiptId:'${u.rid}'})`)}
+        ${open ? '' : `<div style="font-size:11.5px;font-weight:400;color:var(--muted);margin:2px 0 0 14px;max-width:420px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word">${names}</div>`}</td>
+      <td style="padding:10px 14px;font-size:12px">${projCell}</td>
+      <td style="${th}">${esc(f.clientName) || '—'}</td>
+      <td style="${th};font-family:'JetBrains Mono',monospace">${fmt(f.receivedDate)}</td>
+      <td style="${th}">${esc(f.receivedBy) || '—'}</td>
+      <td style="${th};font-family:'JetBrains Mono',monospace">${shippedN ? shippedN + ' of ' + items.length : '—'}</td>
+      <td style="${th}">${esc(f.receivedCarrier) ? 'via ' + esc(f.receivedCarrier) : '—'}</td>
+      <td style="padding:6px 10px;text-align:right" onclick="event.stopPropagation()">${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit receipt')}</td>
+    </tr>${open ? items.map(i => itemRow(i, true)).join('') : ''}`;
+  };
+
+  const rows = visibleUnits.length === 0
     ? `<tr><td colspan="9"><div style="text-align:center;padding:60px;color:var(--muted)"><div style="font-size:36px;margin-bottom:12px">📦</div><div>No articles logged yet.</div></div></td></tr>`
-    : visible.map(a => {
-        const proj     = projects.find(p => p.id === a.projId);
-        const archived = isArchived(a);
-        const rowStyle = archived ? 'opacity:0.6;' : '';
-        return `<tr style="border-bottom:1px solid var(--border);${rowStyle}"
-          onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
-          <td style="padding:10px 14px">${statusBadge(a)}</td>
-          <td style="padding:10px 14px;font-size:13.5px;font-weight:500;color:var(--text)">${a.desc}${(() => { const n = a.receiptId ? articleStore.filter(x => x.receiptId === a.receiptId).length : 0;
-            return n > 1 ? ` <span title="Received together on one receipt" style="font-size:10px;font-weight:600;color:var(--muted);border:1px solid var(--border);border-radius:8px;padding:1px 6px;margin-left:4px">1 of ${n}</span>` : ''; })()}</td>
-          <td style="padding:10px 14px;font-size:12px;">${proj ? `<span onclick="navToProject('${a.projId}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${proj.emoji} ${proj.name}</span>` : '—'}</td>
-          <td style="padding:10px 14px;font-size:12px;color:var(--muted)">${a.clientName || (proj ? '' : '—')}</td>
-          <td style="padding:10px 14px;font-size:12px;color:var(--muted);font-family:'JetBrains Mono',monospace">${fmt(a.receivedDate)}</td>
-          <td style="padding:10px 14px;font-size:12px;color:var(--muted)">${a.receivedBy||'—'}</td>
-          <td style="padding:10px 14px;font-size:12px;color:var(--muted);font-family:'JetBrains Mono',monospace">${a.shippedDate ? fmt(a.shippedDate) : '—'}</td>
-          <td style="padding:10px 14px;font-size:12px;color:var(--muted)">${a.carrier||'—'}</td>
-          <td style="padding:6px 10px;text-align:right"><button onclick="openArticleModal('${a._id}','${a.projId}')" style="background:transparent;border:1.5px solid var(--border);border-radius:6px;color:var(--muted);font-size:11px;padding:4px 10px;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s" onmouseover="this.style.borderColor='var(--amber-dim)';this.style.color='var(--amber)'" onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--muted)'">&#x270E; Edit</button></td>
-        </tr>`;
-      }).join('');
+    : visibleUnits.map(u => u.kind === 'item' ? itemRow(u.a, false) : deliveryRow(u)).join('');
 
   const archiveBtnLabel = _showArchivedShipping
     ? `Hide Archived`
@@ -130,7 +176,7 @@ function renderShippingGlobal() {
         ${typeof can === 'function' && can('log_articles_shipping') ? `<button class="btn btn-primary" onclick="openReceiptModal({})" title="For drop-offs before the job exists. Normally log articles from the project's Shipping tab.">+ Log Article</button>` : ''}
       </div>
     </div>
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden">
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow-x:auto">
       <table style="width:100%;border-collapse:collapse">
         <thead>
           <tr style="border-bottom:2px solid var(--border);background:var(--surface2)">
@@ -148,7 +194,40 @@ function renderShippingGlobal() {
         <tbody>${rows}</tbody>
       </table>
     </div>`;
+  _shipLoadAttCounts();
 }
+
+// Delivery rows: open/closed state (default: open while any item is still here).
+let _shipOpen = {};
+function _shipToggle(rid) {
+  const row = articleStore.filter(a => a.receiptId === rid);
+  const cur = _shipOpen[rid] !== undefined ? _shipOpen[rid] : row.some(i => i.status !== 'shipped');
+  _shipOpen[rid] = !cur;
+  renderShippingGlobal();
+}
+
+// 📎 / 🖼 counts beside rows: one query per record type (in chunks), filled in after render.
+function _shipSetClip(span, c) {
+  span.textContent = c ? (span.dataset.attIcon || '') + ' ' + c : '';
+  span.style.display = c ? '' : 'none';
+}
+async function _shipLoadAttCounts() {
+  if (typeof attCounts !== 'function') return;
+  const host = document.getElementById('shippingGlobalBody');
+  if (!host) return;
+  const byType = {};
+  host.querySelectorAll('[data-att-type]').forEach(s => { (byType[s.dataset.attType] = byType[s.dataset.attType] || new Set()).add(s.dataset.attId); });
+  for (const [type, set] of Object.entries(byType)) {
+    const ids = [...set], counts = {};
+    for (let i = 0; i < ids.length; i += 100) Object.assign(counts, await attCounts(type, ids.slice(i, i + 100)));
+    document.querySelectorAll(`#shippingGlobalBody [data-att-type="${type}"]`).forEach(s => _shipSetClip(s, counts[s.dataset.attId]));
+  }
+}
+document.addEventListener('att:changed', e => {
+  const t = e.detail?.type;
+  if (t !== 'receipt' && t !== 'test_article') return;
+  document.querySelectorAll(`[data-att-type="${t}"][data-att-id="${e.detail.id}"]`).forEach(s => _shipSetClip(s, e.detail.count));
+});
 
 function renderShippingProjTab(projId) {
   const el = document.getElementById('shippingProjWrap');
@@ -187,6 +266,7 @@ function renderShippingProjTab(projId) {
               ${a.receivedNotes ? `<span>📝 ${a.receivedNotes}</span>` : ''}
               ${a.shippedDate ? `<span>📤 Shipped ${fmt(a.shippedDate)}${a.carrier ? ' via '+a.carrier : ''}</span>` : ''}
               ${a.notes ? `<span>📝 ${a.notes}</span>` : ''}
+              ${a.receiptId ? `<span onclick="event.stopPropagation();openReceiptModal({receiptId:'${a.receiptId}'})" style="color:var(--amber);cursor:pointer;font-weight:600" title="Bill of lading and other paperwork for the whole delivery">&#x1F4CE; Delivery paperwork${articleStore.filter(x => x.receiptId === a.receiptId).length > 1 ? ' (' + articleStore.filter(x => x.receiptId === a.receiptId).length + ' items)' : ''}</span>` : ''}
             </div>
           </div>
           ${badge}
@@ -240,6 +320,7 @@ function openArticleModal(articleId, projId) {
     rBox.style.display = a ? 'block' : 'none';
     rBox.innerHTML = a && typeof rcArticleSummary === 'function' ? rcArticleSummary(a) : '';
   }
+  if (a && a.receiptId && typeof attMount === 'function') attMount('receipt', a.receiptId, 'rcItemAtt', { canAdd: true });
   ['articleClientField', 'articleInboundSection'].forEach(id => {
     const el = document.getElementById(id); if (el) el.style.display = onReceipt ? 'none' : '';
   });
