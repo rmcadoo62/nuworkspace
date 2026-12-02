@@ -3112,6 +3112,7 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
     info.sickDrops.forEach(d => { const k = ymd(d.date); (dropsByDay[k] = dropsByDay[k] || []).push({ t: 'Sick', amt: d.amt, received: d.received }); });
   }
   const OVER = '#d04040';
+  const WEEKEND = 'var(--border)';
 
   const COLOR = { V: '#3a7fd4', S: '#c07a1a', H: '#2e9e62', P: '#7c5cbf' };
   const LABEL = { V: 'Vacation', S: 'Sick', H: 'Holiday', P: 'Personal' };
@@ -3138,7 +3139,7 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
       const dow = d.getDay();
       const weekend = dow === 0 || dow === 6;
       const lg = logged[k];
-      let style = cellBase + 'background:' + (weekend ? 'var(--border)' : 'var(--surface2)') + ';border:1px solid transparent;';
+      let style = cellBase + 'background:' + (weekend ? WEEKEND : 'var(--surface2)') + ';border:1px solid transparent;';
       let txt = '';
       let tip = DOW[dow] + ' ' + MONTHS[mo] + ' ' + day + ', ' + y;
       if (lg) {
@@ -3156,7 +3157,7 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
         } else if (sp && sp.overageHrs > 0) {
           c = OVER;
         }
-        if (!bg) bg = hrs >= 6 ? c : `linear-gradient(to top, ${c} 50%, ${weekend ? 'var(--border)' : 'var(--surface2)'} 50%)`;
+        if (!bg) bg = hrs >= 6 ? c : `linear-gradient(to top, ${c} 50%, ${weekend ? WEEKEND : 'var(--surface2)'} 50%)`;
         style = cellBase + `background:${bg};color:#fff;border:1px solid ${c};`;
         txt = code;
         tip += ' — ' + Object.entries(lg).map(([c2, h]) => LABEL[c2] + ' ' + (+h.toFixed(2)) + 'h').join(', ');
@@ -3178,6 +3179,7 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
         tip += ' — Vacation ' + (planned ? 'approved' : 'requested, waiting on approval');
       }
       const drops = dropsByDay[k];
+      let dropBadge = '';
       if (drops) {
         const dropTxt = drops.map(x => (x.received ? '' : 'Upcoming: ') + '+' + (+x.amt.toFixed(2)) + 'h ' + x.t.toLowerCase() + ' drop').join(', ');
         if (!lg && !(holidays[k] && !weekend)) {
@@ -3186,12 +3188,16 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
           style = cellBase + `background:${drops.every(x => x.received) ? 'rgba(46,158,98,0.15)' : 'transparent'};color:${dc};border:1.5px ${drops.every(x => x.received) ? 'solid' : 'dashed'} #2e9e62;font-size:9px;`;
           txt = '+' + Math.round(drops.reduce((a, x) => a + x.amt, 0));
         } else {
-          style += 'outline:2px solid #2e9e62;outline-offset:-1px;';
+          // Day already shows something (holiday, sick…): add the drop as a
+          // small green badge in the corner so neither one hides the other.
+          const amt = Math.round(drops.reduce((a, x) => a + x.amt, 0));
+          const recv = drops.every(x => x.received);
+          dropBadge = `<span style="position:absolute;top:-6px;right:-6px;font-size:8px;font-weight:700;line-height:1;padding:1px 2px;border-radius:3px;background:${recv ? '#2e9e62' : 'var(--surface)'};color:${recv ? '#fff' : '#2e9e62'};border:1px ${recv ? 'solid' : 'dashed'} #2e9e62;z-index:1">+${amt}</span>`;
         }
         tip += ' — ' + dropTxt;
       }
       if (k === todayStr) style += 'box-shadow:0 0 0 2px #39ff14, 0 0 6px 1px rgba(57,255,20,0.7);';
-      cells += `<div title="${tip.replace(/"/g, '&quot;')}" style="${style}">${txt}</div>`;
+      cells += `<div title="${tip.replace(/"/g, '&quot;')}" style="${style}position:relative;">${txt}${dropBadge}</div>`;
     }
     rowsHtml += `<div style="display:grid;${cols}gap:2px;margin-bottom:2px;align-items:center">
       <div style="font-size:11px;font-weight:600;color:var(--muted)">${MONTHS[mo]}${mo === 0 || m.getTime() === new Date(start.getFullYear(), start.getMonth(), 1).getTime() ? ' <span style="font-weight:400;font-size:9px">' + String(y).slice(2) + '</span>' : ''}</div>
@@ -3270,7 +3276,7 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
       ${sw('linear-gradient(to top,#3a7fd4 50%,var(--surface2) 50%)', '1px solid #3a7fd4', 'Partial day')}
       ${sw('transparent', '1.5px solid #3a7fd4', 'Approved, not taken yet')}
       ${sw('transparent', '1.5px dashed rgba(58,127,212,0.55)', 'Requested')}
-      ${sw('var(--border)', '1px solid transparent', 'Weekend')}
+      ${sw(WEEKEND, '1px solid transparent', 'Weekend')}
       ${sw('var(--surface2)', '2px solid #39ff14', 'Today')}
       <span style="margin-left:4px">Hover a day for details.</span>
     </div>
