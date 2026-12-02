@@ -1069,6 +1069,64 @@ async function _renderApprovalsVacationTab() {
 
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
+  // ── "Also out those days" for each request waiting on me ──
+  // Other people (same company) who are already off, or have asked to be off,
+  // on any of the requested days: vacation requests (approved / pending /
+  // waiting on HR) plus Scheduler blocks someone added by hand (vacation,
+  // sick, out of office). Blocks created by an approved request (id 'vac_…')
+  // are skipped so nobody is listed twice.
+  const overlapsByReq = {};
+  if (pendingRows.length) {
+    const minStart = pendingRows.reduce((m, r) => r.start_date < m ? r.start_date : m, pendingRows[0].start_date);
+    const maxEnd   = pendingRows.reduce((m, r) => r.end_date   > m ? r.end_date   : m, pendingRows[0].end_date);
+    const lookback = new Date(minStart + 'T00:00:00'); lookback.setDate(lookback.getDate() - 60);
+    const lookbackStr = lookback.toISOString().slice(0, 10);
+    let others = [];
+    try {
+      const [reqRes, blkRes] = await Promise.all([
+        sb.from('vacation_requests').select('id,employee_id,start_date,end_date,status')
+          .in('status', ['approved', 'pending', 'hr_review'])
+          .lte('start_date', maxEnd).gte('end_date', minStart),
+        sb.from('schedule_blocks').select('id,emp_id,emp_event_type,start_date,end_date')
+          .not('emp_id', 'is', null).in('emp_event_type', ['vacation', 'sick', 'ooo'])
+          .lte('start_date', maxEnd).gte('start_date', lookbackStr),
+      ]);
+      const STATUS_LBL = { approved: 'vacation', pending: 'requested', hr_review: 'requested' };
+      (reqRes.data || []).forEach(x => others.push({ src: x.id, emp: x.employee_id, s: x.start_date, e: x.end_date, what: STATUS_LBL[x.status], pending: x.status !== 'approved' }));
+      const BLK_LBL = { vacation: 'vacation', sick: 'sick', ooo: 'out of office' };
+      (blkRes.data || []).forEach(b => {
+        if (String(b.id).startsWith('vac_')) return;
+        others.push({ src: b.id, emp: b.emp_id, s: b.start_date, e: b.end_date || b.start_date, what: BLK_LBL[b.emp_event_type] || 'out', pending: false });
+      });
+    } catch (e) { console.warn('[approvals] overlap lookup failed', e); others = null; }
+    pendingRows.forEach(r => {
+      if (others === null) { overlapsByReq[r.id] = null; return; }
+      const me = employees.find(e => e.id === r.employee_id);
+      const seen = new Set();
+      overlapsByReq[r.id] = others.filter(o => {
+        if (o.src === r.id || o.emp === r.employee_id) return false;
+        if (o.s > r.end_date || o.e < r.start_date) return false;
+        const oe = employees.find(e => e.id === o.emp);
+        if (!oe || oe.isActive === false) return false;
+        if (me && me.company && oe.company && oe.company !== me.company) return false;
+        const key = o.emp + '|' + o.what + '|' + o.s;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).map(o => ({ ...o, name: employees.find(e => e.id === o.emp).name }));
+    });
+  }
+  const _fmtShort = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const conflictHtml = r => {
+    const list = overlapsByReq[r.id];
+    if (list === undefined) return '';
+    if (list === null) return '<div style="font-size:11px;color:var(--muted);margin-top:4px">Couldn\'t check who else is out.</div>';
+    if (!list.length) return '<div style="font-size:11px;color:#4caf7d;margin-top:4px">✓ No one else is out those days.</div>';
+    return '<div style="font-size:11px;color:var(--amber);margin-top:4px">⚠ Also out: ' + list.map(o =>
+      `<b>${o.name}</b> (${o.what} ${o.s === o.e ? _fmtShort(o.s) : _fmtShort(o.s) + '–' + _fmtShort(o.e)})`
+    ).join(', ') + '</div>';
+  };
+
   const buildRow = (r, showActions) => {
     const { color: sc, label: sl } = vacStatusMeta(r);
     const days = vacationWorkdays(r.start_date, r.end_date);
@@ -1085,6 +1143,7 @@ async function _renderApprovalsVacationTab() {
         </div>
         ${r.notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${r.notes}</div>` : ''}
         ${r.approver_note ? `<div style="font-size:11px;color:var(--muted);margin-top:2px;font-style:italic">💬 ${r.approver_note}</div>` : ''}
+        ${showActions ? conflictHtml(r) : ''}
       </div>
       ${showActions ? `
       <div style="display:flex;gap:6px;flex-shrink:0">
