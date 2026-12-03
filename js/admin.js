@@ -2546,77 +2546,76 @@ function _renderAuditChatterRows(rows) {
 // ===== PERMISSIONS PANEL =====
 // ===== PERMISSIONS PANEL =====
 const CAPABILITY_DEFS = [
-  { key: 'add_projects',       label: 'Add Projects',          group: 'Projects' },
-  { key: 'delete_projects',    label: 'Delete Projects',       group: 'Projects' },
-  { key: 'edit_project_info',  label: 'Edit Project Info',     group: 'Projects' },
-  { key: 'mark_complete',      label: 'Mark Complete',         group: 'Projects' },
-  { key: 'mark_closing',       label: 'Mark Closing',          group: 'Projects' },
-  { key: 'mark_closed',        label: 'Mark Closed',           group: 'Projects' },
-  { key: 'add_tasks',          label: 'Add Tasks',             group: 'Tasks' },
-  { key: 'edit_tasks',         label: 'Edit Tasks',            group: 'Tasks' },
-  { key: 'delete_tasks',       label: 'Delete Tasks',          group: 'Tasks' },
-  { key: 'unlock_billed',      label: 'Unlock Billed Tasks',   group: 'Tasks' },
-  { key: 'view_hours',         label: 'View Hours Tab',        group: 'Projects' },
-  { key: 'view_expenses',      label: 'View Expenses Tab',     group: 'Projects' },
-  { key: 'view_invoicing',     label: 'View Invoicing Tab',    group: 'Projects' },
-  { key: 'view_proj_shipping', label: 'View Shipping Tab',     group: 'Projects' },
-  { key: 'add_clients',        label: 'Add Clients',           group: 'Clients' },
-  { key: 'delete_clients',     label: 'Delete Clients',        group: 'Clients' },
-  { key: 'add_contacts',       label: 'Add Contacts',          group: 'Clients' },
-  { key: 'delete_contacts',    label: 'Delete Contacts',       group: 'Clients' },
-  { key: 'view_clients',       label: 'View Clients',          group: 'Clients' },
-  { key: 'view_surveys',       label: 'View Customer Surveys', group: 'Clients' },
-  // Groups below follow the sidebar departments. Each report page has its own
-  // key (they used to share view_reports); view_reports and view_quotes are
-  // retired — their pages are gone.
-  { key: 'view_dashboard',     label: 'View Dashboard',        group: 'My Workspace' },
-  { key: 'view_rpt_inprogress',label: 'View In Progress',      group: 'Production' },
-  { key: 'view_rpt_stale',     label: 'View Stale Projects',   group: 'Production' },
-  { key: 'view_rpt_revenue',   label: 'View Revenue Projection', group: 'Production' },
-  { key: 'view_billing',       label: 'View Billing Queue',    group: 'Billing' },
-  { key: 'manage_employees',   label: 'Manage Employees',      group: 'HR' },
-  { key: 'view_rpt_emphours',  label: 'View Employee Hours',   group: 'HR' },
-  { key: 'view_rpt_timesheets',label: 'View Timesheets Report',group: 'HR' },
-  { key: 'view_closing_report',label: 'View Closing Report',   group: 'Production' },
-  // Admin = owners' financial pages; Setup = the gear menu in the top bar.
-  { key: 'view_rpt_closedjobs',label: 'View Closed Jobs',      group: 'Admin' },
-  { key: 'view_cash_flow',     label: 'View Cash Flow Tracker', group: 'Admin' },
-  { key: 'view_rpt_bookings',  label: 'View Booking Report',   group: 'Admin' },
-  { key: 'view_rpt_salescat',  label: 'View Sales by Category', group: 'Admin' },
-  { key: 'view_audit_log',     label: 'View Audit Log',        group: 'Setup' },
-  { key: 'view_setup',         label: 'View Setup',            group: 'Setup' },
-  { key: 'manage_permissions', label: 'Manage Permissions',    group: 'Setup' },
-  { key: 'manage_templates',   label: 'Manage Templates',      group: 'Setup' },
-  { key: 'supervise_team',     label: 'Supervise Team (Reviews & Discipline)', group: 'Team' },
-  { key: 'approve_all_timesheets', label: 'Approve All Timesheets', group: 'Team' },
-  { key: 'hr_review_time_off', label: 'HR Review Time Off (first approval)', group: 'Team' },
-  { key: 'view_chatter',       label: 'View Chatter',          group: 'Communication' },
-  { key: 'send_client_email',  label: 'Send Client Emails',    group: 'Communication' },
-  { key: 'post_chatter',       label: 'Post in Chatter',       group: 'Communication' },
-  { key: 'view_schedule',      label: 'View Scheduler',        group: 'Scheduler' },
-  { key: 'edit_schedule',      label: 'Edit Scheduler',        group: 'Scheduler' },
-  { key: 'edit_holidays',      label: 'Edit Company Holidays', group: 'Scheduler' },
-  { key: 'approve_holidays',   label: 'Approve Company Holidays', group: 'Scheduler' },
-  { key: 'view_cmmc',          label: 'View CMMC Compliance',  group: 'Compliance' },
-  { key: 'access_nuforce',     label: 'Access NUForce',        group: 'Apps' },
-  { key: 'access_crr',         label: 'EMI Quote WU',          group: 'Apps' },
-  { key: 'view_emi_audit',     label: 'EMI Layout Audit',      group: 'Apps' },
-  { key: 'nuforce_approve_quotes', label: 'Approve Quotes (NUForce)', group: 'Apps' },
-  { key: 'nuforce_send_quotes',    label: 'Send Approved Quotes (NUForce)', group: 'Apps' },
-  { key: 'view_loa',           label: 'View LOA',              group: 'LOA' },
-  { key: 'edit_loa',           label: 'Add/Edit LOA Items',    group: 'LOA' },
-  { key: 'delete_loa',         label: 'Delete LOA Items',      group: 'LOA' },
-  { key: 'view_vendors',       label: 'View Vendors',          group: 'Vendors' },
-  { key: 'edit_vendors',       label: 'Add/Edit Vendors',      group: 'Vendors' },
-  { key: 'delete_vendors',     label: 'Delete Vendors',        group: 'Vendors' },
-  { key: 'create_packing_lists', label: 'Create/Edit Packing Lists', group: 'Packing Lists' },
-  { key: 'void_packing_lists',   label: 'Void Packing Lists',        group: 'Packing Lists' },
-  { key: 'log_articles_shipping', label: 'Log Articles from Shipping & Receiving (no job yet)', group: 'Shipping & Receiving' },
-  { key: 'delete_attachments',   label: 'Delete Attachments',        group: 'Attachments' },
-  { key: 'approve_purchases',    label: 'Approve PRs',               group: 'Purchasing' },
-  { key: 'view_purchases',       label: 'View All Purchases (Accounting)', group: 'Purchasing' },
-  { key: 'bill_purchases',       label: 'Bill & Close POs',          group: 'Purchasing' },
-  { key: 'inspect_purchases',    label: 'Inspect & Accept Purchases', group: 'Purchasing' },
+  // Laid out like the navigation (Dec 2026): `section` = the sidebar/menu
+  // department, `group` = the page or area inside it, so a permission sits
+  // where you'd go to use it. Keys are unchanged — only the layout moved.
+  { key: 'view_dashboard', label: 'View Dashboard', section: 'My Workspace', group: 'Dashboard' },
+  { key: 'add_projects', label: 'Add Projects', section: 'My Workspace', group: 'Projects' },
+  { key: 'delete_projects', label: 'Delete Projects', section: 'My Workspace', group: 'Projects' },
+  { key: 'edit_project_info', label: 'Edit Project Info', section: 'My Workspace', group: 'Projects' },
+  { key: 'mark_complete', label: 'Mark Complete', section: 'My Workspace', group: 'Projects' },
+  { key: 'mark_closing', label: 'Mark Closing', section: 'My Workspace', group: 'Projects' },
+  { key: 'mark_closed', label: 'Mark Closed', section: 'My Workspace', group: 'Projects' },
+  { key: 'view_hours', label: 'View Hours Tab', section: 'My Workspace', group: 'Projects' },
+  { key: 'view_expenses', label: 'View Expenses Tab', section: 'My Workspace', group: 'Projects' },
+  { key: 'view_invoicing', label: 'View Invoicing Tab', section: 'My Workspace', group: 'Projects' },
+  { key: 'view_proj_shipping', label: 'View Shipping Tab', section: 'My Workspace', group: 'Projects' },
+  { key: 'add_tasks', label: 'Add Tasks', section: 'My Workspace', group: 'Tasks' },
+  { key: 'edit_tasks', label: 'Edit Tasks', section: 'My Workspace', group: 'Tasks' },
+  { key: 'delete_tasks', label: 'Delete Tasks', section: 'My Workspace', group: 'Tasks' },
+  { key: 'unlock_billed', label: 'Unlock Billed Tasks', section: 'My Workspace', group: 'Tasks' },
+  { key: 'view_schedule', label: 'View Scheduler', section: 'My Workspace', group: 'Scheduler' },
+  { key: 'edit_schedule', label: 'Edit Scheduler', section: 'My Workspace', group: 'Scheduler' },
+  { key: 'view_loa', label: 'View LOA', section: 'My Workspace', group: 'LOA' },
+  { key: 'edit_loa', label: 'Add/Edit LOA Items', section: 'My Workspace', group: 'LOA' },
+  { key: 'delete_loa', label: 'Delete LOA Items', section: 'My Workspace', group: 'LOA' },
+  { key: 'log_articles_shipping', label: 'Log Articles from Shipping & Receiving (no job yet)', section: 'My Workspace', group: 'Shipping & Receiving' },
+  { key: 'create_packing_lists', label: 'Create/Edit Packing Lists', section: 'My Workspace', group: 'Shipping & Receiving' },
+  { key: 'void_packing_lists', label: 'Void Packing Lists', section: 'My Workspace', group: 'Shipping & Receiving' },
+  { key: 'inspect_purchases', label: 'Inspect & Accept Purchases', section: 'My Workspace', group: 'Shipping & Receiving' },
+  { key: 'approve_purchases', label: 'Approve PRs', section: 'My Workspace', group: 'Approvals' },
+  { key: 'view_rpt_inprogress', label: 'View In Progress', section: 'Production', group: 'Reports' },
+  { key: 'view_rpt_stale', label: 'View Stale Projects', section: 'Production', group: 'Reports' },
+  { key: 'view_closing_report', label: 'View Closing Report', section: 'Production', group: 'Reports' },
+  { key: 'view_rpt_revenue', label: 'View Revenue Projection', section: 'Production', group: 'Reports' },
+  { key: 'view_billing', label: 'View Billing Queue', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'view_purchases', label: 'View All Purchases (Accounting)', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'bill_purchases', label: 'Bill & Close POs', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'view_vendors', label: 'View Vendors', section: 'Accounting', group: 'Vendors' },
+  { key: 'edit_vendors', label: 'Add/Edit Vendors', section: 'Accounting', group: 'Vendors' },
+  { key: 'delete_vendors', label: 'Delete Vendors', section: 'Accounting', group: 'Vendors' },
+  { key: 'view_clients', label: 'View Clients', section: 'NUForce', group: 'Clients' },
+  { key: 'add_clients', label: 'Add Clients', section: 'NUForce', group: 'Clients' },
+  { key: 'delete_clients', label: 'Delete Clients', section: 'NUForce', group: 'Clients' },
+  { key: 'add_contacts', label: 'Add Contacts', section: 'NUForce', group: 'Clients' },
+  { key: 'delete_contacts', label: 'Delete Contacts', section: 'NUForce', group: 'Clients' },
+  { key: 'view_surveys', label: 'View Customer Surveys', section: 'NUForce', group: 'Clients' },
+  { key: 'send_client_email', label: 'Send Client Emails', section: 'NUForce', group: 'Clients' },
+  { key: 'access_nuforce', label: 'Access NUForce', section: 'NUForce', group: 'Quotes' },
+  { key: 'nuforce_approve_quotes', label: 'Approve Quotes (NUForce)', section: 'NUForce', group: 'Quotes' },
+  { key: 'nuforce_send_quotes', label: 'Send Approved Quotes (NUForce)', section: 'NUForce', group: 'Quotes' },
+  { key: 'access_crr', label: 'EMI Quote WU', section: 'NUForce', group: 'Quotes' },
+  { key: 'view_emi_audit', label: 'EMI Layout Audit', section: 'NUForce', group: 'Quotes' },
+  { key: 'manage_employees', label: 'Manage Employees', section: 'HR', group: 'Employees' },
+  { key: 'view_rpt_emphours', label: 'View Employee Hours', section: 'HR', group: 'Employees' },
+  { key: 'view_rpt_timesheets', label: 'View Timesheets Report', section: 'HR', group: 'Employees' },
+  { key: 'hr_review_time_off', label: 'HR Review Time Off (first approval on vacation)', section: 'HR', group: 'Approvals & Supervision' },
+  { key: 'approve_all_timesheets', label: 'Approve All Timesheets (everyone\'s — payroll override)', section: 'HR', group: 'Approvals & Supervision' },
+  { key: 'supervise_team', label: 'Supervise Team (Reviews & Discipline)', section: 'HR', group: 'Approvals & Supervision' },
+  { key: 'view_rpt_closedjobs', label: 'View Closed Jobs', section: 'Admin', group: 'Reports' },
+  { key: 'view_cash_flow', label: 'View Cash Flow Tracker', section: 'Admin', group: 'Reports' },
+  { key: 'view_rpt_bookings', label: 'View Booking Report', section: 'Admin', group: 'Reports' },
+  { key: 'view_rpt_salescat', label: 'View Sales by Category', section: 'Admin', group: 'Reports' },
+  { key: 'view_setup', label: 'View Setup', section: 'Setup', group: 'Setup' },
+  { key: 'manage_permissions', label: 'Manage Permissions', section: 'Setup', group: 'Setup' },
+  { key: 'manage_templates', label: 'Manage Templates', section: 'Setup', group: 'Setup' },
+  { key: 'view_audit_log', label: 'View Audit Log', section: 'Setup', group: 'Setup' },
+  { key: 'edit_holidays', label: 'Edit Company Holidays', section: 'Setup', group: 'Company Holidays' },
+  { key: 'approve_holidays', label: 'Approve Company Holidays', section: 'Setup', group: 'Company Holidays' },
+  { key: 'view_cmmc', label: 'View CMMC Compliance', section: 'Setup', group: 'Compliance' },
+  { key: 'view_chatter', label: 'View Chatter', section: 'Everywhere', group: 'Chatter & Files' },
+  { key: 'post_chatter', label: 'Post in Chatter', section: 'Everywhere', group: 'Chatter & Files' },
+  { key: 'delete_attachments', label: 'Delete Attachments', section: 'Everywhere', group: 'Chatter & Files' },
 ];
 
 function openPermissionsPanel() {
@@ -2638,8 +2637,9 @@ function renderPermissionsPanel() {
     return;
   }
 
-  // Group capabilities
-  const groups = [...new Set(CAPABILITY_DEFS.map(c => c.group))];
+  // Sections follow the nav (My Workspace, Production, Accounting, …);
+  // groups are the pages inside each section.
+  const sections = [...new Set(CAPABILITY_DEFS.map(c => c.section))];
 
   // Role-level collapse state lives in localStorage so it persists across
   // visits. Key per role id. Missing key = collapsed (the default on first
@@ -2672,19 +2672,27 @@ function renderPermissionsPanel() {
           : '')
       : '';
 
-    const capRows = groups.map(group => {
-      const defs = CAPABILITY_DEFS.filter(c => c.group === group);
-      return `<div style="margin-bottom:18px;">
-        <div style="font-size:14px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text);padding:6px 0 6px;margin-bottom:8px;border-bottom:1px solid var(--border);">${group}</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-          ${defs.map(c => `
-            <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);cursor:pointer;padding:5px 8px;border-radius:6px;transition:background .12s;" onmouseover="this.style.background='var(--surface3)'" onmouseout="this.style.background=''">
-              <input type="checkbox" ${caps[c.key] ? 'checked' : ''}
-                style="width:14px;height:14px;accent-color:var(--amber);cursor:pointer;"
-                onchange="toggleRoleCapability('${role.id}','${c.key}',this.checked)" />
-              ${c.label}
-            </label>`).join('')}
-        </div>
+    const capRows = sections.map(section => {
+      const inSec = CAPABILITY_DEFS.filter(c => c.section === section);
+      const groups = [...new Set(inSec.map(c => c.group))];
+      return `<div style="margin-bottom:22px;">
+        <div style="font-size:14px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text);padding:6px 0;margin-bottom:8px;border-bottom:2px solid var(--border);">${section}</div>
+        ${groups.map(group => {
+          const defs = inSec.filter(c => c.group === group);
+          const showSub = groups.length > 1 || group !== section;
+          return `<div style="margin:0 0 10px 0;">
+            ${showSub ? `<div style="font-size:10.5px;font-weight:700;letter-spacing:.7px;text-transform:uppercase;color:var(--muted);padding:2px 8px 4px;">${group}</div>` : ''}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              ${defs.map(c => `
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);cursor:pointer;padding:5px 8px;border-radius:6px;transition:background .12s;" onmouseover="this.style.background='var(--surface3)'" onmouseout="this.style.background=''">
+                  <input type="checkbox" ${caps[c.key] ? 'checked' : ''}
+                    style="width:14px;height:14px;accent-color:var(--amber);cursor:pointer;"
+                    onchange="toggleRoleCapability('${role.id}','${c.key}',this.checked)" />
+                  ${c.label}
+                </label>`).join('')}
+            </div>
+          </div>`;
+        }).join('')}
       </div>`;
     }).join('');
 
