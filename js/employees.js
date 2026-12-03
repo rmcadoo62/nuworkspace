@@ -3445,8 +3445,14 @@ function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
       const sp = sickSplit[ymd(d)];
       if (sp) { sickUsed += sp.bankHrs; sickOver += sp.overageHrs; }
     }
-    const vacAcc = info.vacDrops.filter(x => inRange(x.date)).reduce((a, x) => a + x.amt, 0);
-    const sickAcc = info.sickDrops.filter(x => inRange(x.date)).reduce((a, x) => a + x.amt, 0);
+    // A drop dated ON the anniversary (the 4th quarter's) belongs to the year
+    // that is closing — Linda books it in the last week of the year, and the
+    // rollover counts it there before the 120h cap. Put it in the final row.
+    const nextWeek = new Date(w); nextWeek.setDate(w.getDate() + 7);
+    const isLastRow = nextWeek >= end;
+    const dropHere = x => inRange(x.date) || (isLastRow && x.date.getTime() === end.getTime());
+    const vacAcc = info.vacDrops.filter(dropHere).reduce((a, x) => a + x.amt, 0);
+    const sickAcc = info.sickDrops.filter(dropHere).reduce((a, x) => a + x.amt, 0);
     const vacUsed = vacLogged + sickOver;
     const paid = worked + hol + vacLogged + sickUsed + sickOver + personal;
     vacBal += vacAcc - vacUsed;
