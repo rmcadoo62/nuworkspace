@@ -48,7 +48,7 @@ const LOA_CAL_TYPES = {
   ref_only:             'Ref only',
   not_required:         'Cal not required',
 };
-const LOA_STATUS = { in_service: 'In Service', out_of_service: 'Out of Service' };
+const LOA_STATUS = { in_service: 'Active', out_of_service: 'Inactive' };
 const LOA_RESULTS = { pass: 'Pass', adjusted: 'Adjusted', limited: 'Limited', fail: 'Fail' };
 
 // ---------- helpers ----------
@@ -412,7 +412,7 @@ function _renderLoaPanel(wrap) {
         case 'last_cal':     return `<td class="loa-mono">${lFmt(s.last_cal_date)}</td>`;
         case 'next_due':     return `<td>${dueCell}</td>`;
         case 'vendor':       return `<td title="${lEsc(lVendorName(a.cal_vendor_id))}">${lEsc(vend)}</td>`;
-        case 'oos':          return `<td>${a.status === 'out_of_service' ? '<span class="loa-oos">Out of service</span>' : ''}</td>`;
+        case 'oos':          return `<td>${a.status === 'out_of_service' ? '<span class="loa-oos">Inactive</span>' : ''}</td>`;
       }
       return '<td></td>';
     };
@@ -437,7 +437,7 @@ function _renderLoaPanel(wrap) {
     </div>
 
     <div class="loa-tiles">
-      ${tile('in_service', 'In service', counts.in_service)}
+      ${tile('in_service', 'Active', counts.in_service)}
       ${tile('overdue', 'Overdue', counts.overdue, 'bad')}
       ${tile('soon', 'Due this month', counts.soon, 'warn')}
       ${tile('next', 'Due next month', counts.next, 'warn-lite')}
@@ -653,7 +653,7 @@ function _loaStatusBanner(a) {
   if (s.out_for_cal) bits.push(`<span class="loa-due out">Out for cal since ${lFmt(s.out_for_cal_since)}${s.out_for_cal_vendor_id ? ' — ' + lEsc(lVendorName(s.out_for_cal_vendor_id)) : ''}</span>`);
   if (s.last_cal_date) bits.push(`<span class="loa-chip">Last cal ${lFmt(s.last_cal_date)}</span>`);
   if (s.next_due && !s.out_for_cal) bits.push(`<span class="loa-due ${lDueState(a)}">Next due ${lFmt(s.next_due)}</span>`);
-  if (a.status === 'out_of_service') bits.push('<span class="loa-oos">Out of service</span>');
+  if (a.status === 'out_of_service') bits.push('<span class="loa-oos">Inactive</span>');
   return bits.length ? `<div class="loa-banner">${bits.join('')}</div>` : '';
 }
 
@@ -820,7 +820,7 @@ async function deleteLoaAsset() {
   const { error } = await sb.from('loa_assets').delete().eq('asset_id', id);
   if (error) {
     if (error.code === '23503') {
-      lToast('⚠ ' + id + ' has calibration or repair history and cannot be deleted — set it Out of Service instead.');
+      lToast('⚠ ' + id + ' has calibration or repair history and cannot be deleted — set it Inactive instead.');
       return;
     }
     lErr('Could not delete asset', error); return;
@@ -941,7 +941,7 @@ function _loaCheckInForm(a, open) {
         ${Object.entries(LOA_RESULTS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
     </div>
     <div class="client-field loa-fail-field" id="lcFailWrap" style="display:none;margin-bottom:10px">
-      <label>Reason for failure *</label><input type="text" class="full" id="lcFailReason" placeholder="What failed — the asset will be set Out of Service" /></div>
+      <label>Reason for failure *</label><input type="text" class="full" id="lcFailReason" placeholder="What failed — the asset will be set Inactive" /></div>
     <div class="client-field" style="margin-bottom:10px;max-width:50%"><label>Cert #</label><input type="text" id="lcCert" /></div>
     <div class="client-field" style="margin-bottom:10px"><label>Notes</label><textarea class="full" id="lcNotes">${lEsc(open.notes || '')}</textarea></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -974,7 +974,7 @@ async function checkInLoaCal(recId) {
   if (result === 'fail') oos = await _loaSetOutOfService(assetId);
   await refreshLoaAsset(assetId);
   renderLoaDrawer(); renderLoaPanel();
-  lToast(oos ? '✓ Checked in — failed, set Out of Service' : '✓ Checked in');
+  lToast(oos ? '✓ Checked in — failed, set Inactive' : '✓ Checked in');
 }
 
 // Cal record notes with the failure reason added on its own line.
@@ -986,7 +986,7 @@ function _loaFailNotes(notes, reason) {
 // A failed cal takes the asset out of service. Returns true when it was set.
 async function _loaSetOutOfService(assetId) {
   const { error } = await sb.from('loa_assets').update({ status: 'out_of_service' }).eq('asset_id', assetId);
-  if (error) { lErr('Checked in, but could not set ' + assetId + ' Out of Service', error); return false; }
+  if (error) { lErr('Checked in, but could not set ' + assetId + ' Inactive', error); return false; }
   return true;
 }
 
@@ -1114,7 +1114,7 @@ function openLoaCheckInModal(ids) {
       <td><input type="text" class="f-input ciCert" placeholder="Cert #" /></td>
     </tr>
     <tr class="loa-ci-fail" data-for="${lEsc(id)}" style="display:none"><td colspan="5">
-      <input type="text" class="f-input ciReason" placeholder="Reason for failure (required) — ${lEsc(id)} will be set Out of Service" /></td></tr>`;
+      <input type="text" class="f-input ciReason" placeholder="Reason for failure (required) — ${lEsc(id)} will be set Inactive" /></td></tr>`;
   };
 
   const sections = ordered.map((g, gi) => `
@@ -1139,7 +1139,7 @@ function openLoaCheckInModal(ids) {
   _openLoaModal(n === 1 ? 'Check in from calibration' : `Check in ${n} items from calibration`, `
     <div id="loaCiForm" oninput="_loaCiValidate()" onchange="_loaCiValidate()">
       <div class="loa-meta">Due dates fill in as the last day of the month, one interval after each item's cal date (12 months from Nov 10 → Nov 30 next year). Change any if needed.
-        A <b>Fail</b> sets the asset Out of Service.</div>
+        A <b>Fail</b> sets the asset Inactive.</div>
       <div class="loa-ci-wrap">${sections}</div>
     </div>`,
     `<span class="loa-ci-need" id="ciNeed"></span>
@@ -1238,7 +1238,7 @@ async function checkInLoaBatch() {
   if (document.getElementById('loaDrawer')?.classList.contains('open')) renderLoaDrawer();
   renderLoaPanel();
   const done = updates.length - failed.length;
-  const oosNote = oos.length ? ' — ' + oos.join(', ') + ' failed and set Out of Service' : '';
+  const oosNote = oos.length ? ' — ' + oos.join(', ') + ' failed and set Inactive' : '';
   if (failed.length) lToast('⚠ Could not check in: ' + failed.join(', ') + ' — the rest were checked in' + oosNote);
   else lToast('✓ ' + done + (done === 1 ? ' item' : ' items') + ' checked in' + oosNote);
 }
@@ -1279,7 +1279,7 @@ function printLoaList() {
     const st = lDueState(a);
     return `<tr class="${st === 'overdue' && !only('overdue') ? 'od' : ''}">` +
       pcols.map(c => `<td${mono.has(c.key) ? ' class="m"' : ''}>${lEsc((c.print || c.text)(a) ?? '')}</td>`).join('') +
-      `<td class="n">${a.status === 'out_of_service' ? 'Out of svc' : 'In service'}</td></tr>`;
+      `<td class="n">${a.status === 'out_of_service' ? 'Inactive' : 'Active'}</td></tr>`;
   }).join('');
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${lEsc(title)}</title><style>
     @page{size:letter landscape;margin:0.4in}
@@ -1315,7 +1315,7 @@ function _loaReportRows(list) {
   const pcols = _loaPrintCols();
   const head = [...pcols.map(c => c.label), 'Status'];
   const body = list.map(a => [...pcols.map(c => (c.print || c.text)(a)),
-    a.status === 'out_of_service' ? 'Out of service' : 'In service'].map(v => v == null ? '' : String(v)));
+    a.status === 'out_of_service' ? 'Inactive' : 'Active'].map(v => v == null ? '' : String(v)));
   return { head, body };
 }
 
