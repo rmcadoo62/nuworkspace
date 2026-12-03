@@ -3082,7 +3082,19 @@ window.deleteEmployee = async function(id) {
 // as the Weekly Hours table, so they always agree with its YTD totals.
 // Approved / pending vacation requests not yet on a timesheet are drawn as
 // outlined cells. Totals live in the Time Off block and Weekly Hours table.
+// Calendar layout: 'date' = day 1–31 in fixed columns; 'weekday' = each month
+// starts under its weekday so weekends line up as columns. Remembered per browser.
+function _toCalLayout() {
+  // Default is By weekday; 'date' only if someone picked it.
+  try { return localStorage.getItem('nuws.toCalLayout') === 'date' ? 'date' : 'weekday'; } catch (e) { return 'weekday'; }
+}
+window._setToCalLayout = function(mode) {
+  try { localStorage.setItem('nuws.toCalLayout', mode); } catch (e) {}
+  if (window._toCalLastArgs) renderTimeOffYearGrid(...window._toCalLastArgs);
+};
+
 async function renderTimeOffYearGrid(empId, range, info, opts) {
+  window._toCalLastArgs = [empId, range, info, opts];
   const partTime = !!(opts && opts.partTime);
   const host = document.getElementById('toYearGrid-' + empId);
   if (!host || !range) return;
@@ -3184,10 +3196,15 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
   const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const cellBase = 'height:22px;border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;box-sizing:border-box;';
-  const cols = 'grid-template-columns:40px repeat(31,minmax(16px,1fr));';
+  const aligned = _toCalLayout() === 'weekday';
+  const SLOTS = aligned ? 37 : 31;   // 37 = a month starting Saturday with 31 days
+  const cols = `grid-template-columns:40px repeat(${SLOTS},minmax(${aligned ? 14 : 16}px,1fr));`;
+  const DOW1 = ['S','M','T','W','T','F','S'];
 
   let rowsHtml = `<div style="display:grid;${cols}gap:2px;margin-bottom:3px">
-    <div></div>${Array.from({length:31}, (_, i) => `<div style="text-align:center;font-size:9px;color:var(--muted)">${i+1}</div>`).join('')}
+    <div></div>${Array.from({length: SLOTS}, (_, i) => aligned
+      ? `<div style="text-align:center;font-size:9px;${i % 7 === 0 || i % 7 === 6 ? 'font-weight:700;color:var(--text)' : 'color:var(--muted)'}">${DOW1[i % 7]}</div>`
+      : `<div style="text-align:center;font-size:9px;color:var(--muted)">${i+1}</div>`).join('')}
   </div>`;
 
   const lastDay = new Date(end.getTime() - 86400000);
@@ -3196,8 +3213,10 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
     const y = m.getFullYear(), mo = m.getMonth();
     const dim = new Date(y, mo + 1, 0).getDate();
     let cells = '';
-    for (let day = 1; day <= 31; day++) {
-      if (day > dim) { cells += '<div></div>'; continue; }
+    const firstDow = new Date(y, mo, 1).getDay();
+    for (let c = 0; c < SLOTS; c++) {
+      const day = aligned ? c - firstDow + 1 : c + 1;
+      if (day < 1 || day > dim) { cells += '<div></div>'; continue; }
       const d = new Date(y, mo, day);
       const k = ymd(d);
       if (d < start || d >= end) { cells += '<div></div>'; continue; }
@@ -3262,7 +3281,12 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
         tip += ' — ' + dropTxt;
       }
       if (k === todayStr) style += 'box-shadow:0 0 0 2px #39ff14, 0 0 6px 1px rgba(57,255,20,0.7);';
-      cells += `<div title="${tip.replace(/"/g, '&quot;')}" style="${style}position:relative;">${txt}${dropBadge}</div>`;
+      // Weekday layout: date numbers aren't in fixed columns, so show them —
+      // faint in empty days, tiny in the corner of days that carry a letter.
+      const dayNum = !aligned ? '' : txt
+        ? `<span style="position:absolute;top:1px;left:2px;font-size:7px;font-weight:400;line-height:1;opacity:.85">${day}</span>`
+        : `<span style="font-size:9px;font-weight:400;color:var(--muted)">${day}</span>`;
+      cells += `<div title="${tip.replace(/"/g, '&quot;')}" style="${style}position:relative;">${txt}${aligned && !txt ? dayNum : ''}${aligned && txt ? dayNum : ''}${dropBadge}</div>`;
     }
     rowsHtml += `<div style="display:grid;${cols}gap:2px;margin-bottom:2px;align-items:center">
       <div style="font-size:11px;font-weight:600;color:var(--muted)">${MONTHS[mo]}${mo === 0 || m.getTime() === new Date(start.getFullYear(), start.getMonth(), 1).getTime() ? ' <span style="font-weight:400;font-size:9px">' + String(y).slice(2) + '</span>' : ''}</div>
@@ -3326,6 +3350,10 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
       <div style="font-size:13px;font-weight:700;color:var(--text)">📅 Time Off</div>
+      <div style="display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;font-size:11px">
+        <button onclick="_setToCalLayout('date')" style="border:none;padding:3px 9px;cursor:pointer;background:${aligned ? 'var(--surface)' : 'var(--surface2)'};color:${aligned ? 'var(--muted)' : 'var(--text)'};font-weight:${aligned ? 400 : 700}">By date</button>
+        <button onclick="_setToCalLayout('weekday')" style="border:none;border-left:1px solid var(--border);padding:3px 9px;cursor:pointer;background:${aligned ? 'var(--surface2)' : 'var(--surface)'};color:${aligned ? 'var(--text)' : 'var(--muted)'};font-weight:${aligned ? 700 : 400}">By weekday</button>
+      </div>
       ${nav}
     </div>
     ${barsHtml}
