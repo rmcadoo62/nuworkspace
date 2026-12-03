@@ -25,6 +25,43 @@ const SICK_YEAR_USE_CAP = 48;
 // (handbook 7.9); the balance can run over it during the year (use it or lose it).
 const VAC_CARRYOVER_CAP = 120;
 
+// ===== ANNIVERSARY TRACKER (employee list bar + card chip) =====
+// Next anniversary, days left, how far through the year, and — for full-time
+// past their first year — whether they're on track to lose vacation over the
+// 120h carryover cap. Projected = balance today + drops still to come this
+// anniversary year (including the one on the anniversary itself).
+const ANNIV_SOON_DAYS = 30;
+function _annivStatus(emp) {
+  if (!emp || !emp.hireDate || emp.isActive === false || emp.terminationDate) return null;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const hire = new Date(emp.hireDate + 'T00:00:00');
+  let next = new Date(hire); next.setFullYear(today.getFullYear());
+  if (next < today) next.setFullYear(today.getFullYear() + 1);
+  const prev = new Date(next); prev.setFullYear(next.getFullYear() - 1);
+  const daysLeft = Math.round((next - today) / 86400000);
+  const frac = Math.min(1, Math.max(0, (today - prev) / (next - prev)));
+  const years = next.getFullYear() - hire.getFullYear();
+  let projected = null, mustUse = 0;
+  if (emp.empType !== 'parttime' && !emp.isOwner && !isInFirstYear(emp.hireDate) && typeof _computeTimeOffSummary === 'function') {
+    try {
+      const t = _computeTimeOffSummary(emp);
+      if (t) {
+        const dropAmt = getVacationAllotment(emp.hireDate) / 4;
+        let upcoming = 0;
+        for (let q = 1; q <= 4; q++) {
+          const d = new Date(prev); d.setMonth(d.getMonth() + q * 3);
+          if (d > today && d <= next) upcoming += dropAmt;
+        }
+        projected = t.vacBankBalance + upcoming;
+        mustUse = Math.max(0, projected - VAC_CARRYOVER_CAP);
+      }
+    } catch (e) { /* summary is best-effort here */ }
+  }
+  const tone = mustUse > 0 && daysLeft <= 60 ? 'risk' : daysLeft <= ANNIV_SOON_DAYS ? 'soon' : 'normal';
+  return { next, daysLeft, frac, years, projected, mustUse, tone };
+}
+const _annivColor = tone => tone === 'risk' ? '#d04040' : tone === 'soon' ? '#c07a1a' : '#8a8a99';
+
 // ===== SICK ALLOTMENT AS-OF =====
 // Returns the sick bank available as of `asOfDate` — opening balance plus every
 // creditable Jan 1 / May 1 drop within the anniversary year on or before that
@@ -707,6 +744,18 @@ function renderEmployeesPanel(search) {
               <div style="overflow:hidden;flex:1">
                 <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e.name}</div>
                 <div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${isInactive ? '<span style="color:var(--red);font-weight:600">'+termLabel+'</span>' : e.role+(e.dept?' · '+e.dept:'')}</div>
+                ${(() => {
+                  const a = isInactive ? null : _annivStatus(e);
+                  if (!a) return '';
+                  const c = _annivColor(a.tone);
+                  const dateStr = a.next.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+                  const label = a.daysLeft === 0 ? 'Anniversary today' : a.daysLeft <= 60 ? `Anniv. in ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'}` : '';
+                  const tip = `Next anniversary ${a.next.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} (${a.daysLeft} days)` + (a.mustUse > 0 ? ` — must use ${+a.mustUse.toFixed(1)}h of vacation or lose it` : '');
+                  return `<div title="${tip}" style="display:flex;align-items:center;gap:6px;margin-top:4px">
+                    <div style="flex:1;height:3px;border-radius:2px;background:var(--surface3);overflow:hidden"><div style="height:100%;width:${Math.round(a.frac * 100)}%;background:${c}"></div></div>
+                    ${label ? `<span style="font-size:10px;font-weight:600;color:${c};white-space:nowrap">${label}${a.tone === 'risk' ? ' ⚠' : ''}</span>` : `<span style="font-size:10px;color:var(--muted);white-space:nowrap">${dateStr}</span>`}
+                  </div>`;
+                })()}
               </div>
               ${shieldBadge}
             </div>`;}).join('')}
@@ -1172,6 +1221,17 @@ function showEmpProfile(empId, annivOffset) {
           <div style="font-family:'DM Serif Display',serif;font-size:24px;color:var(--text)">${emp.name}</div>
           <div style="font-size:13px;color:var(--muted);margin-top:2px">${emp.role}${emp.dept?' · '+emp.dept:''}</div>
           ${yearsWorked ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">Hired ${fmtDate(emp.hireDate)} · ${yearsWorked} yrs seniority</div>` : ''}
+          ${(() => {
+            const a = isInactive ? null : _annivStatus(emp);
+            if (!a) return '';
+            const c = _annivColor(a.tone);
+            const bg = a.tone === 'risk' ? 'rgba(208,64,64,0.08)' : a.tone === 'soon' ? 'rgba(232,162,52,0.10)' : 'var(--surface2)';
+            const bd = a.tone === 'risk' ? 'rgba(208,64,64,0.35)' : a.tone === 'soon' ? 'rgba(232,162,52,0.35)' : 'var(--border)';
+            const when = a.daysLeft === 0 ? 'today' : `in ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'}`;
+            return `<div style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:3px 10px;border-radius:12px;background:${bg};border:1px solid ${bd};font-size:11px;color:${c};font-weight:600">
+              🎂 Next anniversary ${a.next.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · ${when} (${a.years} yrs)
+            </div>`;
+          })()}
         </div>
       </div>
       ${isManager() && !_myInfoReadOnly ? `<div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1665,6 +1725,11 @@ function showEmpProfile(empId, annivOffset) {
         vacDrops, sickOpening: sickOpeningBalance, sickDrops,
         sickBankUsed: _bankUsedTotal, sickBankLeft: sickBankBalance,
         sickEntries: _chronoTaggedEntries,
+        // Last year only: this year's opening IS last year's ending balance
+        // (the rollover wrote it), so the ledger can work last year's running
+        // balances backwards from it.
+        endVac:  annivOffset === -1 ? (emp.vacBank || 0) : null,
+        endSick: annivOffset === -1 ? (emp.sickBank || 0) : null,
       };
     }
     // Part-time sick runs on the calendar year (NJ accrual), so their calendar
@@ -3406,7 +3471,10 @@ function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
   const fmtBal = n => (+n.toFixed(2)).toString();
   const sunday = d => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); x.setHours(0,0,0,0); return x; };
   const todayWk = ymd(sunday(new Date()));
-  const showBal = !info.pastYear;   // past years: opening balance isn't stored
+  // Past years: the opening balance isn't stored. Last year is the exception —
+  // its ending balance is this year's opening, so balances are worked back.
+  const backCalc = info.pastYear && info.endVac != null;
+  const showBal = !info.pastYear || backCalc;
   const WORK_SKIP = ['Vacation Time', 'Sick', 'Sick Time', 'Holiday', 'Snow Day', 'Personal Time'];
 
   let vacBal = info.vacOpening, sickBal = info.sickOpening;
@@ -3463,6 +3531,16 @@ function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
       future: wk > todayWk, current: wk === todayWk });
   }
 
+  // Last year: shift the running balances so the year ends on this year's opening.
+  let openVac = info.vacOpening, openSick = info.sickOpening;
+  let capNote = '';
+  if (backCalc && rows.length) {
+    const last = rows[rows.length - 1];
+    const shiftV = info.endVac - last.vacBal, shiftS = info.endSick - last.sickBal;
+    rows.forEach(r => { r.vacBal += shiftV; r.sickBal += shiftS; });
+    openVac += shiftV; openSick += shiftS;
+    if (info.endVac >= VAC_CARRYOVER_CAP) capNote = ' If the 120h cap trimmed the carryover, the opening shown is lower than the real one.';
+  }
   const th = (t, extra) => `<th style="padding:5px 8px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);text-align:right;white-space:nowrap;border-bottom:1px solid var(--border);${extra || ''}">${t}</th>`;
   const td = (v, extra) => `<td style="padding:4px 8px;text-align:right;font-family:'JetBrains Mono',monospace;font-size:11.5px;white-space:nowrap;${extra || ''}">${v}</td>`;
   const sepL = 'border-left:1px solid var(--border);';
@@ -3493,9 +3571,9 @@ function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
   const open = showBal ? `<tr style="background:var(--surface2)">
       ${td('Previous year total', 'text-align:left;font-family:inherit;font-weight:700;color:var(--muted)')}
       ${td('')}${td('')}${td('')}
-      ${td('', sepL)}${td('')}${td(fmtBal(info.vacOpening), 'font-weight:700')}
-      ${td('', sepL)}${td('')}${td(fmtBal(info.sickOpening), 'font-weight:700')}
-      ${td(fmtBal(info.vacOpening + info.sickOpening), sepL + 'font-weight:700')}
+      ${td('', sepL)}${td('')}${td(fmtBal(openVac), 'font-weight:700')}
+      ${td('', sepL)}${td('')}${td(fmtBal(openSick), 'font-weight:700')}
+      ${td(fmtBal(openVac + openSick), sepL + 'font-weight:700')}
     </tr>` : '';
   const totals = `<tr style="border-top:2px solid var(--border);background:var(--surface2)">
       ${td('Total', 'text-align:left;font-family:inherit;font-weight:700')}
@@ -3509,7 +3587,7 @@ function _buildTimeOffLedger(empId, start, end, info, sickSplit) {
   <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
     <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:12px">
       <div style="font-size:13px;font-weight:700;color:var(--text)">📒 Accrued Hours Ledger</div>
-      <div style="font-size:11px;color:var(--muted);margin-left:auto">${showBal ? 'Same layout as Linda\'s accrued hours sheet · future weeks show scheduled drops' : 'Past year — opening balance isn\'t stored, so running balances aren\'t shown'}</div>
+      <div style="font-size:11px;color:var(--muted);margin-left:auto">${backCalc ? 'Last year — balances worked back from this year\'s opening balance.' + capNote : showBal ? 'Same layout as Linda\'s accrued hours sheet · future weeks show scheduled drops' : 'Past year — opening balance isn\'t stored, so running balances aren\'t shown'}</div>
     </div>
     <div style="overflow:auto;max-height:520px;border:1px solid var(--border);border-radius:8px">
       <table style="border-collapse:collapse;width:100%">
