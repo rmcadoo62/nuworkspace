@@ -169,9 +169,177 @@ function openSetupPanel(el) {
   if (can('manage_employees') || isManager()) tiles.push(tile('&#x1F9F9;','Merge Duplicate Clients','Find and merge client records with similar names.',"openMergeClientsPanel(document.getElementById('navSetup'))"));
   // Line 5: Company Documents (managers/owners only — uploads the Employee Handbook for all staff to view)
   if (isManager()) tiles.push(tile('&#x1F4D6;','Company Documents','Upload and manage the Employee Handbook and other company-wide documents.',"openCompanyDocsPanel(document.getElementById('navSetup'))"));
+  // Xero Connection (manage_xero) — connect NUWorkspace to NU Labs' Xero books.
+  if (can('manage_xero')) tiles.push(tile('&#x1F517;','Xero Connection','Connect NUWorkspace to NU Labs\' Xero books and check the connection.',"openXeroModal()"));
 
   const grid = document.getElementById('setupTilesGrid');
   if (grid) grid.innerHTML = tiles.join('') || '<div style="color:var(--muted);font-size:13px">No setup options available for your role.</div>';
+
+  _xeroCheckReturn();
+}
+
+
+// ===== XERO CONNECTION =====
+// Setup tile + modal. All Xero work runs in the `xero` Edge Function; the
+// browser never holds a Xero token. Connect sends this tab to Xero's approval
+// screen; Xero hands back to the function, which sends the browser back here
+// as ?xero=connected#setup (or ?xero=error&msg=...).
+let _xeroReturnMsg = null;   // { ok: bool, text: string } from the Xero hand-back
+
+function _xeroEsc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function _xeroWhen(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return isNaN(d) ? '—' : d.toLocaleString([], { month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit' });
+}
+
+async function _xeroCall(action, extra) {
+  const { data, error } = await sb.functions.invoke('xero', { body: { action, ...(extra || {}) } });
+  if (error) {
+    let msg = error.message || 'Request failed';
+    try { const j = await error.context.json(); if (j && j.error) msg = j.error; } catch (_) {}
+    throw new Error(msg);
+  }
+  if (data && data.error) throw new Error(data.error);
+  return data;
+}
+
+// Called from openSetupPanel: picks up the ?xero= flag after Xero's hand-back.
+function _xeroCheckReturn() {
+  const params = new URLSearchParams(window.location.search);
+  const flag = params.get('xero');
+  if (!flag) return;
+  const msg = params.get('msg') || '';
+  params.delete('xero'); params.delete('msg');
+  const qs = params.toString();
+  history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+  _xeroReturnMsg = flag === 'connected'
+    ? { ok: true, text: 'Connected to Xero.' }
+    : { ok: false, text: msg || 'The Xero connection did not complete.' };
+  if (can('manage_xero')) openXeroModal();
+}
+
+function openXeroModal() {
+  const existing = document.getElementById('xeroBackdrop');
+  if (existing) existing.remove();
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  backdrop.id = 'xeroBackdrop';
+  backdrop.onclick = e => { if (e.target === backdrop) closeXeroModal(); };
+  backdrop.innerHTML = `
+    <div class="modal" style="width:540px">
+      <div class="modal-header">
+        <div class="modal-title">&#x1F517; Xero Connection</div>
+        <button class="modal-close" type="button" onclick="closeXeroModal()">&#x2715;</button>
+      </div>
+      <div class="modal-body" id="xeroModalBody">
+        <div style="color:var(--muted);font-size:13px;padding:6px 0">Checking connection…</div>
+      </div>
+      <div class="modal-footer" id="xeroModalFooter" style="justify-content:flex-end;gap:8px"></div>
+    </div>`;
+  document.body.appendChild(backdrop);
+  requestAnimationFrame(() => backdrop.classList.add('open'));
+  _xeroRefresh();
+}
+
+function closeXeroModal() {
+  const el = document.getElementById('xeroBackdrop');
+  if (el) el.remove();
+}
+
+async function _xeroRefresh(note) {
+  const body = document.getElementById('xeroModalBody');
+  const foot = document.getElementById('xeroModalFooter');
+  if (!body || !foot) return;
+  let st;
+  try {
+    st = await _xeroCall('status');
+  } catch (e) {
+    body.innerHTML = `<div style="color:var(--red,#e05555);font-size:13px">Could not reach the Xero function: ${_xeroEsc(e.message)}</div>`;
+    foot.innerHTML = _xeroBtn('Close', 'closeXeroModal()', false);
+    return;
+  }
+
+  const banner = (m) => m ? `<div style="background:var(--surface2);border:1px solid ${m.ok ? 'var(--green,#3aa86b)' : 'var(--red,#e05555)'};border-radius:8px;padding:10px 14px;font-size:12.5px;color:var(--text);margin-bottom:14px;line-height:1.5">${_xeroEsc(m.text)}</div>` : '';
+  const shown = note || _xeroReturnMsg;
+  _xeroReturnMsg = null;
+
+  const label = { connected: 'Connected', error: 'Needs attention', disconnected: 'Not connected' }[st.status] || st.status;
+  const color = { connected: 'var(--green,#3aa86b)', error: 'var(--red,#e05555)' }[st.status] || 'var(--muted)';
+  const row = (k, v) => `<div style="display:flex;gap:12px;font-size:13px;padding:5px 0;border-bottom:1px solid var(--border)"><div style="width:150px;color:var(--muted);flex-shrink:0">${k}</div><div style="color:var(--text)">${v}</div></div>`;
+
+  let html = banner(shown);
+  html += row('Status', `<span style="color:${color};font-weight:600">${_xeroEsc(label)}</span>`);
+  if (st.status !== 'disconnected') {
+    html += row('Organisation', _xeroEsc(st.tenantName || '—'));
+    html += row('Connected', `${_xeroWhen(st.connectedAt)}${st.connectedByName ? ' by ' + _xeroEsc(st.connectedByName) : ''}`);
+    html += row('Last token refresh', _xeroWhen(st.lastRefreshedAt));
+    html += row('Last daily check', _xeroWhen(st.lastKeepaliveAt));
+  }
+  if (st.lastError) html += row('Last error', `<span style="color:var(--red,#e05555)">${_xeroEsc(st.lastError)}</span>`);
+  if (st.status === 'disconnected') {
+    html += `<div style="font-size:12.5px;color:var(--muted);line-height:1.55;margin-top:14px">Connect takes you to Xero's sign-in. Choose <b>NU Laboratories, Inc.</b> and click Allow access; you'll come straight back here. Only you sign in to Xero; everyone else uses the connection through NUWorkspace.</div>`;
+  }
+  body.innerHTML = html;
+
+  const btns = [];
+  if (st.status === 'connected') {
+    btns.push(_xeroBtn('Disconnect', 'xeroDisconnect()', false));
+    btns.push(_xeroBtn('Test connection', 'xeroTest()', true));
+  } else if (st.status === 'error') {
+    btns.push(_xeroBtn('Disconnect', 'xeroDisconnect()', false));
+    btns.push(_xeroBtn('Reconnect', 'xeroConnect()', true));
+  } else {
+    btns.push(_xeroBtn('Close', 'closeXeroModal()', false));
+    btns.push(_xeroBtn('Connect to Xero', 'xeroConnect()', true));
+  }
+  foot.innerHTML = btns.join('');
+}
+
+function _xeroBtn(text, onclick, primary) {
+  return primary
+    ? `<button type="button" onclick="${onclick}" style="background:var(--amber);color:#0e0e0f;border:none;padding:8px 18px;border-radius:7px;font-size:13px;font-weight:600;cursor:pointer;font-family:'DM Sans',sans-serif">${text}</button>`
+    : `<button type="button" onclick="${onclick}" style="background:transparent;border:1px solid var(--border);color:var(--muted);padding:8px 16px;border-radius:7px;font-size:13px;cursor:pointer;font-family:'DM Sans',sans-serif">${text}</button>`;
+}
+
+function _xeroBusy(text) {
+  const foot = document.getElementById('xeroModalFooter');
+  if (foot) foot.innerHTML = `<div style="font-size:12.5px;color:var(--muted)">${_xeroEsc(text)}</div>`;
+}
+
+async function xeroConnect() {
+  _xeroBusy('Opening Xero…');
+  try {
+    const data = await _xeroCall('start', { returnTo: window.location.origin });
+    if (!data || !data.url) throw new Error('No sign-in link came back.');
+    window.location.href = data.url;
+  } catch (e) {
+    _xeroRefresh({ ok: false, text: e.message });
+  }
+}
+
+async function xeroTest() {
+  _xeroBusy('Testing…');
+  try {
+    const r = await _xeroCall('test');
+    _xeroRefresh({ ok: true, text: `Xero answered: ${r.name || 'organisation found'}${r.baseCurrency ? ' (' + r.baseCurrency + ')' : ''}.` });
+  } catch (e) {
+    _xeroRefresh({ ok: false, text: e.message });
+  }
+}
+
+async function xeroDisconnect() {
+  if (!confirm('Disconnect NUWorkspace from Xero? Nothing will sync with Xero until you connect again.')) return;
+  _xeroBusy('Disconnecting…');
+  try {
+    await _xeroCall('disconnect');
+    _xeroRefresh({ ok: true, text: 'Disconnected from Xero.' });
+  } catch (e) {
+    _xeroRefresh({ ok: false, text: e.message });
+  }
 }
 
 
@@ -2613,6 +2781,7 @@ const CAPABILITY_DEFS = [
   { key: 'edit_holidays', label: 'Edit Company Holidays', section: 'Setup', group: 'Company Holidays' },
   { key: 'approve_holidays', label: 'Approve Company Holidays', section: 'Setup', group: 'Company Holidays' },
   { key: 'view_cmmc', label: 'View CMMC Compliance', section: 'Setup', group: 'Compliance' },
+  { key: 'manage_xero', label: 'Manage Xero Connection', section: 'Setup', group: 'Integrations' },
   { key: 'view_chatter', label: 'View Chatter', section: 'Everywhere', group: 'Chatter & Files' },
   { key: 'post_chatter', label: 'Post in Chatter', section: 'Everywhere', group: 'Chatter & Files' },
   { key: 'delete_attachments', label: 'Delete Attachments', section: 'Everywhere', group: 'Chatter & Files' },

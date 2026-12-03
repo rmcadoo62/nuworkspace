@@ -1212,6 +1212,7 @@ function applyPermissions() {
     navGearAuditLog:      can('view_audit_log'),
     navGearMergeClients:  can('manage_employees') || isManager(),
     navGearCompanyDocs:   isManager(),
+    navGearXero:          can('manage_xero'),
   };
   Object.entries(gearCaps).forEach(([id, ok]) => {
     const el = document.getElementById(id);
