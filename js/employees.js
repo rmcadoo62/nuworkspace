@@ -1291,8 +1291,9 @@ function showEmpProfile(empId, annivOffset) {
     ${_annivRange ? `<div id="toYearGrid-${empId}"></div>` : ''}
 
     <!-- Time off section. Full-time past the first year: the calendar + ledger
-         above replace the vacation/sick bars, so only Holidays shows here. -->
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
+         above replace this whole block (holidays show on the calendar too), so
+         it's hidden for them; part-timers and first-year hires still use it. -->
+    <div style="display:${_ledgerMode ? 'none' : 'block'};background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:20px">
       <div style="display:${_ledgerMode ? 'none' : 'flex'};align-items:center;gap:10px;margin-bottom:16px">
         <div style="font-size:13px;font-weight:700;color:var(--text)">🏖 Time Off</div>
         <div style="display:flex;align-items:center;gap:6px;margin-left:auto">
