@@ -979,6 +979,16 @@ function setupRealtime() {
     })
     .subscribe(_onChannelStatus);
 
+  // ── TIMESHEET_WEEKS (live Approvals list + badge) ─────────────────────────
+  // Added Dec 7, 2026. Needs timesheet_weeks in the supabase_realtime
+  // publication (run in the SQL Editor). Every signed-in user can read this
+  // table (auth_only policy), so the patch also keeps tsWeekStatuses current.
+  sb.channel('rt-timesheet-weeks')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'timesheet_weeks' }, payload => {
+      if (typeof applyTsWeekRealtime === 'function') applyTsWeekRealtime(payload);
+    })
+    .subscribe(_onChannelStatus);
+
   // ── CHATTER_NOTIFS (live bell for current user) ───────────────────────────
   const _myEmpId = currentEmployee?.id;
   if (_myEmpId) {

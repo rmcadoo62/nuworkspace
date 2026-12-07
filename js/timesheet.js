@@ -730,6 +730,56 @@ function _repaintApprovalsBadges() {
 }
 
 
+// ===== LIVE APPROVALS (Dec 7, 2026 — Scott: "requests show up without a page reset") =====
+// tsWeekStatuses was loaded once at login, so a week a tech submitted never
+// reached an approver's open page until they reloaded (they got the email, but
+// the list and badge stayed stale). timesheet_weeks is now in the realtime
+// publication; setupRealtime() passes each change here. We patch the one row
+// instead of re-reading the whole table, then repaint.
+function applyTsWeekRealtime(payload) {
+  if (!payload) return;
+  if (payload.eventType === 'DELETE') {
+    const oldId = payload.old && payload.old.id;
+    if (oldId) delete tsWeekStatuses[oldId];
+  } else {
+    const r = payload.new;
+    if (!r || !r.id) return;
+    tsWeekStatuses[r.id] = {
+      id: r.id,
+      weekKey: r.week_key,
+      status: r.status,
+      employeeId: r.employee_id,
+      submittedBy: r.submitted_by,
+      rejectionNote: r.rejection_note || '',
+      approvedBy: r.approved_by || ''
+    };
+  }
+  refreshApprovalsLive();
+}
+
+// Repaints the Approvals badge, and the Approvals page if it's open. Called for
+// timesheet changes (above) and for bell notices (chatter.js loadNotifs), which
+// is how vacation and purchase requests arrive. Debounced: "approve all" fires
+// one event per week. Skips the page redraw while someone is typing a reject
+// reason so it isn't wiped; the badge still updates and the next change redraws.
+let _apprLiveTimer = null;
+function refreshApprovalsLive() {
+  clearTimeout(_apprLiveTimer);
+  _apprLiveTimer = setTimeout(() => {
+    if (typeof updateApprovalsBadge === 'function') {
+      try { updateApprovalsBadge(); } catch (e) { /* badge is best-effort */ }
+    }
+    const panel = document.getElementById('panel-approvals');
+    if (!panel || !panel.classList.contains('active')) return;
+    const ae = document.activeElement;
+    if (ae && panel.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+    if ([...panel.querySelectorAll('.reject-note-input')].some(i => i.value.trim())) return;
+    const top = panel.scrollTop;
+    try { renderApprovalsPanel(); } catch (e) { console.warn('[approvals] live redraw failed:', e); return; }
+    panel.scrollTop = top;
+  }, 300);
+}
+
 // ===== APPROVAL QUEUE =====
 // ===== APPROVAL QUEUE =====
 function openApprovalsPanel(el) {

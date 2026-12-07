@@ -403,7 +403,11 @@ async function loadNotifs() {
   // channel that calls loadNotifs(). Refreshing the Approvals badge here gives
   // managers near-realtime awareness of new pending requests without needing
   // a separate realtime subscription on vacation_requests.
-  if (typeof updateApprovalsBadge === 'function') {
+  // refreshApprovalsLive (timesheet.js) also redraws an open Approvals page, so
+  // a new vacation or purchase request appears without a reload (Dec 7, 2026).
+  if (typeof refreshApprovalsLive === 'function') {
+    try { refreshApprovalsLive(); } catch(e) { /* best-effort */ }
+  } else if (typeof updateApprovalsBadge === 'function') {
     try { updateApprovalsBadge(); } catch(e) { /* badge is best-effort */ }
   }
 }
