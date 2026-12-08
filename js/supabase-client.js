@@ -792,6 +792,13 @@ async function resyncCoreData(force) {
     if (activeProjectId && typeof refreshScheduleStatus === 'function') {
       refreshScheduleStatus(activeProjectId);
     }
+    // ── shipping: test articles + packing lists (Dec 8, 2026) ──
+    // Small tables (~1k articles), so a full re-fetch is cheap and catches
+    // anything missed while the laptop slept or the channel was down.
+    await _resyncArticles();
+    _rtRenderShipping();
+    _rtReloadPackingLists();
+
     if (typeof updateClosingBadge === 'function') updateClosingBadge();
     refreshCurrentView();
     if (activeProjectId && typeof renderProjStickyHeader === 'function') {
@@ -824,6 +831,54 @@ function _onChannelStatus(status) {
     _rtWasDown = false;
     resyncCoreData(true); // force — this is exactly the case the throttle shouldn't block
   }
+}
+
+// ===== SHIPPING LIVE DATA (Dec 8, 2026) =====
+// Test articles and packing lists weren't live: Robert marked PL-2026-0018
+// shipped, Scott's screen still held the items as In House, and his Edit
+// receipt save wrote In House back over the shipment (job 13698). These keep
+// articleStore / plStore current across screens. Renders are debounced
+// because one receipt save or Mark Shipped fires an event per item.
+let _shipRenderTimer = null;
+function _rtRenderShipping() {
+  clearTimeout(_shipRenderTimer);
+  _shipRenderTimer = setTimeout(() => {
+    if (document.getElementById('panel-shipping')?.classList.contains('active') &&
+        typeof renderShippingGlobal === 'function') renderShippingGlobal();
+    if (typeof activeProjectId !== 'undefined' && activeProjectId &&
+        document.getElementById('shippingProjWrap') &&
+        typeof renderShippingProjTab === 'function') renderShippingProjTab(activeProjectId);
+  }, 300);
+}
+
+let _plReloadTimer = null;
+function _rtReloadPackingLists() {
+  // Packing lists load lazily (first visit to LOA → Packing Lists or a job's
+  // Shipping tab). Not loaded yet = nothing on screen to keep current.
+  if (typeof _plLoaded === 'undefined' || !_plLoaded || typeof loadPackingLists !== 'function') return;
+  clearTimeout(_plReloadTimer);
+  _plReloadTimer = setTimeout(async () => {
+    await loadPackingLists();
+    if (typeof plRefreshViews === 'function') plRefreshViews();
+  }, 400);
+}
+
+// Full re-fetch of test_articles for the catch-up path. Cursor-paginated on
+// id (offset paging drops rows — see learnings).
+async function _resyncArticles() {
+  if (typeof mapArticle !== 'function') return;
+  let rows = [], last = null;
+  while (true) {
+    let q = sb.from('test_articles').select('*').order('id').limit(1000);
+    if (last) q = q.gt('id', last);
+    const { data, error } = await q;
+    if (error) throw error;
+    if (!data || !data.length) break;
+    rows = rows.concat(data);
+    last = data[data.length - 1].id;
+    if (data.length < 1000) break;
+  }
+  articleStore = rows.map(mapArticle);
 }
 
 // ===== REALTIME SUBSCRIPTIONS =====
@@ -922,6 +977,34 @@ function setupRealtime() {
       taskStore = taskStore.filter(t => t._id !== payload.old.id);
       if (typeof clForgetTask === 'function') clForgetTask(payload.old.id);
       refreshCurrentView();
+    })
+    .subscribe(_onChannelStatus);
+
+  // ── TEST_ARTICLES (Shipping & Receiving log) ───────────────
+  // Insert/update replaces the row in articleStore; our own saves already
+  // updated it locally, so the echo is harmless. Open Edit windows are left
+  // alone (Russ, Dec 8) — the list behind them re-draws.
+  sb.channel('rt-test-articles')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'test_articles' }, payload => {
+      if (typeof mapArticle !== 'function') return;
+      if (payload.eventType === 'DELETE') {
+        const id = payload.old && payload.old.id;
+        if (id) articleStore = articleStore.filter(a => a._id !== id);
+      } else {
+        const row = mapArticle(payload.new);
+        const i = articleStore.findIndex(a => a._id === row._id);
+        if (i > -1) articleStore[i] = row; else articleStore.push(row);
+      }
+      _rtRenderShipping();
+    })
+    .subscribe(_onChannelStatus);
+
+  // ── PACKING_LISTS ──────────────────────────────────────────
+  // Header changes only (status, tracking #, void). Lines can't change once a
+  // list leaves draft, so header events are enough to keep the views right.
+  sb.channel('rt-packing-lists')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'packing_lists' }, () => {
+      _rtReloadPackingLists();
     })
     .subscribe(_onChannelStatus);
 

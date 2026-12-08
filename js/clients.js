@@ -111,7 +111,7 @@ function renderShippingGlobal() {
       <td style="${th}">${esc(a.receivedBy)||'—'}</td>`}
       <td style="${th};font-family:'JetBrains Mono',monospace">${a.shippedDate ? fmt(a.shippedDate) : '—'}</td>
       <td style="${th}">${esc(a.carrier)||'—'}</td>
-      <td style="padding:6px 10px;text-align:right">${editBtn(`openArticleModal('${a._id}','${a.projId}')`, '&#x270E; Edit')}</td>
+      <td style="padding:6px 10px;text-align:right">${editBtn(`openArticleModal('${a._id}','${a.projId}')`, '&#x270E; Edit / Ship')}</td>
     </tr>`;
   };
 
@@ -142,7 +142,7 @@ function renderShippingGlobal() {
       <td style="${th}">${esc(f.receivedBy) || '—'}</td>
       <td style="${th};font-family:'JetBrains Mono',monospace">${shippedN ? shippedN + ' of ' + items.length : '—'}</td>
       <td style="${th}">${esc(f.receivedCarrier) ? 'via ' + esc(f.receivedCarrier) : '—'}</td>
-      <td style="padding:6px 10px;text-align:right" onclick="event.stopPropagation()">${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit receipt')}</td>
+      <td style="padding:6px 10px;text-align:right" onclick="event.stopPropagation()">${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit delivery (inbound)')}</td>
     </tr>`;
   };
 

@@ -2048,6 +2048,7 @@ const AUDIT_FIELD_DEFS = {
   shipping: [
     { key: 'received', label: 'Article Received' },
     { key: 'shipped',  label: 'Article Shipped' },
+    { key: 'status',   label: 'Status (In House / In Storage / Shipped)' },
   ],
 };
 
