@@ -883,7 +883,6 @@ function renderSched() {
     }
     const isEmp = row.section === 'employee';
     const color = isEmp ? (row.color || '#888') : getCatColor(row.cat);
-    const blockCount = schedBlocks.filter(b => (b.rowId||b.cat) === row.rowId).length;
     const dot = isEmp
       ? `<div style="width:26px;height:26px;border-radius:50%;background:${color};display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#fff;flex-shrink:0;">${row.initials||''}</div>`
       : `<div class="sched-asset-dot" style="background:${color}"></div>`;
@@ -893,7 +892,6 @@ function renderSched() {
     return `<div class="sched-asset-row" style="height:${rh}px;position:relative;" ${schedReadOnly ? '' : `onclick="openSchedModal(null,'${row.rowId}')"`}>
       ${dot}
       <div class="sched-asset-name" title="${row.label}">${row.label}</div>
-      ${blockCount ? `<div class="sched-asset-badge">${blockCount}</div>` : ''}
       ${resizeHandle}
     </div>`;
   }).join('');
