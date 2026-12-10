@@ -115,6 +115,17 @@ function renderShippingGlobal() {
     </tr>`;
   };
 
+  // Ship… on a delivery row (Dec 10, 2026): opens the "Tick everything going in this
+  // shipment" picker with the delivery's un-shipped items ticked; the job's other in-house
+  // items are listed too, unticked. Continue makes an outgoing packing list to the client.
+  const canPl = typeof plFromArticle === 'function' && typeof can === 'function' && can('create_packing_lists');
+  const shipBtn = u => {
+    const open = u.items.filter(i => i.status !== 'shipped');
+    if (!canPl || !open.length) return '';
+    return editBtn(`plFromArticle('${open[0]._id}','outgoing',null,[${open.map(i => `'${i._id}'`).join(',')}])`, '&#x1F69A; Ship&hellip;')
+      .replace('<button ', '<button title="Make an outgoing packing list for items from this delivery" ') + ' ';
+  };
+
   // One delivery: shipment-level row with the bill of lading paperclip.
   const isOpen = u => _shipOpen[u.rid] !== undefined ? _shipOpen[u.rid] : u.items.some(i => i.status !== 'shipped');
   const deliveryRow = u => {
@@ -142,7 +153,7 @@ function renderShippingGlobal() {
       <td style="${th}">${esc(f.receivedBy) || '—'}</td>
       <td style="${th};font-family:'JetBrains Mono',monospace">${shippedN ? shippedN + ' of ' + items.length : '—'}</td>
       <td style="${th}">${esc(f.receivedCarrier) ? 'via ' + esc(f.receivedCarrier) : '—'}</td>
-      <td style="padding:6px 10px;text-align:right" onclick="event.stopPropagation()">${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit delivery (inbound)')}</td>
+      <td style="padding:6px 10px;text-align:right;white-space:nowrap" onclick="event.stopPropagation()">${shipBtn(u)}${editBtn(`openReceiptModal({receiptId:'${u.rid}'})`, '&#x270E; Edit delivery (inbound)')}</td>
     </tr>`;
   };
 
@@ -173,6 +184,7 @@ function renderShippingGlobal() {
           style="${archiveBtnStyle}border-radius:8px;font-size:12px;font-weight:600;padding:7px 14px;cursor:pointer;font-family:'DM Sans',sans-serif;transition:all .15s"
           onmouseover="this.style.borderColor='var(--amber-dim)';this.style.color='var(--amber)'"
           onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--muted)'">${archiveBtnLabel}</button>` : ''}
+        ${typeof plNewOutgoing === 'function' && typeof can === 'function' && can('create_packing_lists') ? `<button class="btn btn-ghost" onclick="plNewOutgoing()" title="A blank outgoing packing list, not tied to any logged item (e.g. sending our own equipment to another lab): pick or type who it ships to and add the lines">&#x1F4E4; + Outgoing list</button>` : ''}
         ${typeof can === 'function' && can('log_articles_shipping') ? `<button class="btn btn-primary" onclick="openReceiptModal({})" title="For drop-offs before the job exists. Normally log articles from the project's Shipping tab.">+ Log Article</button>` : ''}
       </div>
     </div>
