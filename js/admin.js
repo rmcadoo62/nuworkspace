@@ -380,6 +380,7 @@ async function xeroPreviewContacts() {
   try {
     const r = await _xeroCall('preview_contacts');
     const s = r.summary || {};
+    if (!s.inScope) { out.innerHTML = `<div style="font-size:12.5px;color:var(--text)">All clients with a project are linked to Xero. Nothing to sync.</div>`; return; }
     let h = `<div style="font-size:12.5px;color:var(--text);line-height:1.55">${s.inScope || 0} clients with a project aren't linked to Xero yet (Xero has ${s.xeroContactsFound || 0} contacts). A sync would link <b>${s.linked || 0}</b> to existing Xero contacts, create <b>${s.toCreate || 0}</b>, and leave <b>${s.needsReview || 0}</b> for review. Nothing has been changed.</div>`;
     h += _xeroList('Need review', r.needsReview, true, true);
     h += _xeroList('Would link to an existing Xero contact', r.linked, false, false);
