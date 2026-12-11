@@ -350,13 +350,26 @@ async function xeroDisconnect() {
 // exists, else created). Nightly at 1:27 am once switched on by the first
 // "Sync clients now". Clients that need a person are listed here.
 
+// "3 clients linked, 12 accounting emails copied to Xero" — only the parts that happened.
+function _xeroSyncSummaryText(s, r) {
+  const n = (v, one, many) => `${v} ${v === 1 ? one : many}`;
+  const parts = [];
+  if (s.created) parts.push(n(s.created, 'client added to Xero', 'clients added to Xero'));
+  if (s.linked) parts.push(n(s.linked, 'client linked to an existing Xero contact', 'clients linked to existing Xero contacts'));
+  if (s.emailsUpdated) parts.push(n(s.emailsUpdated, 'accounting email copied to Xero', 'accounting emails copied to Xero'));
+  if (s.needsReview) parts.push(n(s.needsReview, 'client needs review', 'clients need review'));
+  if (s.emailProblems) parts.push(n(s.emailProblems, 'email refused by Xero', 'emails refused by Xero') +
+    ((r && r.emailProblems && r.emailProblems.length) ? ' (' + r.emailProblems.slice(0, 5).map(p => p.client).join(', ') + ')' : ''));
+  return parts.length ? parts.join(', ') : 'nothing needed changing';
+}
+
 function _xeroContactSection(st) {
   const s = st.lastContactSyncSummary;
   const row = (k, v) => `<div style="display:flex;gap:12px;font-size:13px;padding:5px 0;border-bottom:1px solid var(--border)"><div style="width:150px;color:var(--muted);flex-shrink:0">${k}</div><div style="color:var(--text)">${v}</div></div>`;
   let h = `<div style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:18px 0 4px">Clients &rarr; Xero contacts</div>`;
   h += row('Nightly sync', st.contactSyncEnabled ? 'On &mdash; 1:27 am' : 'Off (turns on with the first Sync clients now)');
   if (st.lastContactSyncAt && s) {
-    h += row('Last run', `${_xeroWhen(st.lastContactSyncAt)} &mdash; ${s.linked || 0} linked, ${s.created || 0} created, ${s.needsReview || 0} need review`);
+    h += row('Last run', `${_xeroWhen(st.lastContactSyncAt)} &mdash; ${_xeroEsc(_xeroSyncSummaryText(s))}`);
   }
   h += `<div style="margin-top:10px">${_xeroBtn('Preview client sync', 'xeroPreviewContacts()', false)}</div>`;
   h += `<div id="xeroContactsOut" style="margin-top:10px"></div>`;
@@ -405,7 +418,7 @@ async function xeroSyncContacts() {
   try {
     const r = await _xeroCall('sync_contacts');
     const s = r.summary || {};
-    await _xeroRefresh({ ok: !(s.emailProblems), text: `Client sync done: ${s.linked || 0} linked, ${s.created || 0} created in Xero, ${s.needsReview || 0} need review, ${s.emailsUpdated || 0} accounting emails copied${s.emailProblems ? ', ' + s.emailProblems + ' emails refused by Xero: ' + (r.emailProblems || []).slice(0, 5).map(p => p.client).join(', ') : ''}.` });
+    await _xeroRefresh({ ok: !(s.emailProblems), text: 'Client sync done: ' + _xeroSyncSummaryText(s, r) + '.' });
   } catch (e) {
     if (out) out.innerHTML = `<div style="color:var(--red,#e05555);font-size:12.5px">${_xeroEsc(e.message)}</div>`;
   }
