@@ -2748,6 +2748,8 @@ const CAPABILITY_DEFS = [
   { key: 'view_closing_report', label: 'View Closing Report', section: 'Production', group: 'Reports' },
   { key: 'view_rpt_revenue', label: 'View Revenue Projection', section: 'Production', group: 'Reports' },
   { key: 'view_billing', label: 'View Billing Queue', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'create_invoices', label: 'Create & Send Invoices', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'void_invoices', label: 'Undo / Void Invoices', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'view_purchases', label: 'View All Purchases (Accounting)', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'bill_purchases', label: 'Bill & Close POs', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'view_vendors', label: 'View Vendors', section: 'Accounting', group: 'Vendors' },

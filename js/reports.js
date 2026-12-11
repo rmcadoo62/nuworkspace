@@ -42,7 +42,8 @@ async function renderBillingQueue() {
     const proj = projects.find(p => p.id === t.proj) || {};
     const info = projectInfo[t.proj] || {};
     const emp  = employees.find(e => e.initials === t.assign) || {};
-    return { ...t, projName: proj.name || '—', projId: t.proj, empName: emp.name || t.assign || '—', clientName: info.clientName || '—' };
+    const client = (info.clientId && typeof clientStore !== 'undefined' && clientStore.find(c => c.id === info.clientId)) || null;
+    return { ...t, projName: proj.name || '—', projId: t.proj, empName: emp.name || t.assign || '—', clientName: (client && client.name) || info.client || '—' };
   }).sort((a,b) => (a.projName||'').localeCompare(b.projName||''));
 
   const totalVal  = tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
