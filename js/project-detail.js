@@ -485,6 +485,20 @@ function renderInfoSheet(projId) {
               })()}
             </div>
           </div>
+          ${(()=>{
+            // Accounting email lives on the client (shared by all its jobs); edits here save to the client.
+            const cl = clientStore.find(c => c.id === info.clientId);
+            if (!cl) return '';
+            const val = (cl.accountingEmail || '').trim();
+            const shown = val
+              ? escHtmlAcct(val)
+              : '<span style="color:var(--amber);font-weight:600">Missing' + (canEditInfo ? ' &mdash; click to add' : '') + '</span>';
+            return `<div class="info-field" data-key="acctEmail">
+              <div class="info-field-label">Accounting Email</div>
+              <div class="info-field-value${canEditInfo ? ' info-click-edit' : ''}" id="ifv-acctEmail"
+                ${canEditInfo ? `onclick="inlineEditAccountingEmail('${projId}','${cl.id}',this)" title="Where invoices go (saved on the client)" style="cursor:text;word-break:break-word"` : 'style="word-break:break-word"'}>${shown}</div>
+            </div>`;
+          })()}
           <div class="info-field">
             <div class="info-field-label">Contact Person</div>
             <div class="client-picker-wrap" id="contactPickerWrap">
@@ -699,6 +713,50 @@ async function inlineEditInfoField(projId, key, el, placeholder) {
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'Escape') { renderInfoSheet(projId); }
+  });
+}
+
+function escHtmlAcct(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// Accounting email is stored on the client (clients.accounting_email), not the job,
+// so every job for that customer shows the same value. The nightly Xero sync copies it.
+async function inlineEditAccountingEmail(projId, clientId, el) {
+  if (!requireInfoEdit()) return;
+  if (el.querySelector('input')) return;
+  const cl = clientStore.find(c => c.id === clientId);
+  if (!cl) return;
+  el.innerHTML = '';
+  const input = document.createElement('input');
+  input.className = 'info-input';
+  input.value = cl.accountingEmail || '';
+  input.placeholder = 'ap@company.com  (several: separate with ;)';
+  input.style.cssText = 'width:100%;margin:0';
+  el.appendChild(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const save = async () => {
+    if (done) return; done = true;
+    const val = input.value.trim();
+    if (val === (cl.accountingEmail || '')) { renderInfoSheet(projId); return; }
+    const looksEmail = /[^@\s;,]+@[^@\s;,]+\.[^@\s;,]+/.test(val);
+    if (val && !looksEmail && !confirm('"' + val + '" has no email address in it.\n\nSave it as a note (for a portal like Coupa or WAWF)? Invoices for this client will then be marked as sent, not emailed.')) {
+      renderInfoSheet(projId); return;
+    }
+    cl.accountingEmail = val;
+    if (sb) {
+      const { error } = await sb.from('clients').update({ accounting_email: val || null }).eq('id', clientId);
+      if (error) { toast('Could not save: ' + error.message); }
+    }
+    renderInfoSheet(projId);
+    toast('Saved to ' + cl.name);
+  };
+  input.addEventListener('blur', save);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { input.blur(); }
+    if (e.key === 'Escape') { done = true; renderInfoSheet(projId); }
   });
 }
 

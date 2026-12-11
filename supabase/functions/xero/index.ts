@@ -415,6 +415,14 @@ async function actionKeepalive(sb: any) {
 
 const CONTACT_BATCH = 50;
 
+// clients.accounting_email can hold several addresses ("a@x.com; b@x.com") or a
+// portal note ("Submit online thru Coupa Supplier Portal"). Xero's contact takes
+// one address: the first valid one, or blank for a portal note.
+const EMAIL_RE = /^[^@\s;,]+@[^@\s;,]+\.[^@\s;,]+$/;
+function firstEmail(s: unknown) {
+  return String(s ?? "").split(/[;,\s]+/).map((x) => x.trim()).find((x) => EMAIL_RE.test(x)) || "";
+}
+
 function normName(s: unknown) {
   return String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
 }
@@ -473,11 +481,13 @@ function contactPayload(c: any, name: string) {
     }];
   }
   if (c.phone) p.Phones = [{ PhoneType: "DEFAULT", PhoneNumber: cleanName(c.phone).slice(0, 50) }];
+  const em = firstEmail(c.accounting_email);
+  if (em) p.EmailAddress = em;
   return p;
 }
 
 async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string[] }) {
-  const cols = "id, name, address, city, state, zip, phone, xero_contact_id, xero_exclude";
+  const cols = "id, name, address, city, state, zip, phone, accounting_email, xero_email_synced, xero_contact_id, xero_exclude";
   const allClients = await fetchAllRows(sb, "clients", cols);
   const nameCounts = new Map<string, number>();
   for (const c of allClients) nameCounts.set(normName(c.name), (nameCounts.get(normName(c.name)) || 0) + 1);
@@ -554,7 +564,7 @@ async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string
 
     const writes: any[] = [
       ...link.map((l) => ({ id: l.c.id, u: { xero_contact_id: l.xeroId, xero_contact_name: l.name, xero_synced_at: nowIso, xero_sync_error: null } })),
-      ...created.map((l) => ({ id: l.c.id, u: { xero_contact_id: l.xeroId, xero_contact_name: l.name, xero_synced_at: nowIso, xero_sync_error: null } })),
+      ...created.map((l) => ({ id: l.c.id, u: { xero_contact_id: l.xeroId, xero_contact_name: l.name, xero_synced_at: nowIso, xero_sync_error: null, xero_email_synced: l.c.accounting_email ?? null } })),
       ...flag.map((f) => ({ id: f.c.id, u: { xero_contact_name: f.name, xero_synced_at: nowIso, xero_sync_error: f.reason } })),
     ];
     for (let i = 0; i < writes.length; i += 20) {
@@ -562,6 +572,43 @@ async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string
         const { error } = await sb.from("clients").update(w.u).eq("id", w.id);
         if (error) console.error("client update failed", w.id, error.message);
       }));
+    }
+  }
+
+  // Accounting email -> Xero contact, for every linked client whose email changed.
+  // Clients linked earlier in this run already carry the email (or are refreshed next run).
+  const justLinked = new Set([...link, ...created].map((l) => l.c.id));
+  const emailRows = (opts.clientIds && opts.clientIds.length)
+    ? allClients.filter((c) => opts.clientIds!.includes(c.id))
+    : allClients;
+  const emailPending = emailRows.filter((c) => c.xero_contact_id && !c.xero_exclude && !justLinked.has(c.id) &&
+    (c.accounting_email || "") !== (c.xero_email_synced || ""));
+  const emailProblems: any[] = [];
+  let emailsUpdated = 0;
+  if (!opts.dryRun) {
+    for (let i = 0; i < emailPending.length; i += CONTACT_BATCH) {
+      const batch = emailPending.slice(i, i + CONTACT_BATCH);
+      try {
+        const res = await xeroFetch(sb, "/api.xro/2.0/Contacts?summarizeErrors=false", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ Contacts: batch.map((c) => ({ ContactID: c.xero_contact_id, EmailAddress: firstEmail(c.accounting_email) })) }),
+        });
+        const back = res?.Contacts || [];
+        await Promise.all(batch.map(async (c, j) => {
+          const r = back[j];
+          const errs = (r?.ValidationErrors || []).map((e: any) => e.Message).filter(Boolean);
+          if (r && !errs.length && r.StatusAttributeString !== "ERROR") {
+            emailsUpdated++;
+            const { error } = await sb.from("clients").update({ xero_email_synced: c.accounting_email ?? null }).eq("id", c.id);
+            if (error) console.error("email sync write failed", c.id, error.message);
+          } else {
+            emailProblems.push({ clientId: c.id, client: c.name, xeroName: null, reason: "Xero refused the email: " + (errs.join("; ") || "no reason given") });
+          }
+        }));
+      } catch (e: any) {
+        for (const c of batch) emailProblems.push({ clientId: c.id, client: c.name, xeroName: null, reason: "Xero email update failed: " + String(e.message || e).slice(0, 300) });
+      }
     }
   }
 
@@ -575,6 +622,9 @@ async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string
     created: opts.dryRun ? 0 : created.length,
     toCreate: opts.dryRun ? create.length : undefined,
     needsReview: flag.length,
+    emailsToUpdate: opts.dryRun ? emailPending.length : undefined,
+    emailsUpdated: opts.dryRun ? 0 : emailsUpdated,
+    emailProblems: emailProblems.length,
   };
   if (!opts.dryRun && !(opts.clientIds && opts.clientIds.length)) {
     await sb.from("xero_connection").update({ last_contact_sync_at: nowIso, last_contact_sync_summary: summary }).eq("id", 1);
@@ -585,6 +635,7 @@ async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string
     created: opts.dryRun ? [] : created.map(row),
     toCreate: opts.dryRun ? create.map(row) : [],
     needsReview: flag.map(row),
+    emailProblems,
   };
 }
 

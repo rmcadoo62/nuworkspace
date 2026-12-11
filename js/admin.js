@@ -380,12 +380,17 @@ async function xeroPreviewContacts() {
   try {
     const r = await _xeroCall('preview_contacts');
     const s = r.summary || {};
-    if (!s.inScope) { out.innerHTML = `<div style="font-size:12.5px;color:var(--text)">All clients with a project are linked to Xero. Nothing to sync.</div>`; return; }
-    let h = `<div style="font-size:12.5px;color:var(--text);line-height:1.55">${s.inScope || 0} clients with a project aren't linked to Xero yet (Xero has ${s.xeroContactsFound || 0} contacts). A sync would link <b>${s.linked || 0}</b> to existing Xero contacts, create <b>${s.toCreate || 0}</b>, and leave <b>${s.needsReview || 0}</b> for review. Nothing has been changed.</div>`;
+    const emailNote = s.emailsToUpdate ? ` <b>${s.emailsToUpdate}</b> accounting email${s.emailsToUpdate === 1 ? '' : 's'} would be copied to Xero.` : '';
+    if (!s.inScope) {
+      out.innerHTML = `<div style="font-size:12.5px;color:var(--text);line-height:1.55">All clients with a project are linked to Xero.${emailNote || ' Nothing to sync.'}</div>`
+        + (s.emailsToUpdate ? `<div style="margin-top:12px;display:flex;gap:8px;align-items:center">${_xeroBtn('Sync clients now', 'xeroSyncContacts()', true)}<span style="font-size:11.5px;color:var(--muted)">Also turns on the nightly sync.</span></div>` : '');
+      return;
+    }
+    let h = `<div style="font-size:12.5px;color:var(--text);line-height:1.55">${s.inScope || 0} clients with a project aren't linked to Xero yet (Xero has ${s.xeroContactsFound || 0} contacts). A sync would link <b>${s.linked || 0}</b> to existing Xero contacts, create <b>${s.toCreate || 0}</b>, and leave <b>${s.needsReview || 0}</b> for review.${emailNote} Nothing has been changed.</div>`;
     h += _xeroList('Need review', r.needsReview, true, true);
     h += _xeroList('Would link to an existing Xero contact', r.linked, false, false);
     h += _xeroList('Would create in Xero', r.toCreate, false, false);
-    if ((s.linked || 0) + (s.toCreate || 0) > 0) {
+    if ((s.linked || 0) + (s.toCreate || 0) + (s.emailsToUpdate || 0) > 0) {
       h += `<div style="margin-top:12px;display:flex;gap:8px;align-items:center">${_xeroBtn('Sync clients now', 'xeroSyncContacts()', true)}<span style="font-size:11.5px;color:var(--muted)">Also turns on the nightly sync.</span></div>`;
     }
     out.innerHTML = h;
@@ -400,7 +405,7 @@ async function xeroSyncContacts() {
   try {
     const r = await _xeroCall('sync_contacts');
     const s = r.summary || {};
-    await _xeroRefresh({ ok: true, text: `Client sync done: ${s.linked || 0} linked, ${s.created || 0} created in Xero, ${s.needsReview || 0} need review.` });
+    await _xeroRefresh({ ok: !(s.emailProblems), text: `Client sync done: ${s.linked || 0} linked, ${s.created || 0} created in Xero, ${s.needsReview || 0} need review, ${s.emailsUpdated || 0} accounting emails copied${s.emailProblems ? ', ' + s.emailProblems + ' emails refused by Xero: ' + (r.emailProblems || []).slice(0, 5).map(p => p.client).join(', ') : ''}.` });
   } catch (e) {
     if (out) out.innerHTML = `<div style="color:var(--red,#e05555);font-size:12.5px">${_xeroEsc(e.message)}</div>`;
   }

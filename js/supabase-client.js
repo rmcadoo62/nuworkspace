@@ -356,7 +356,8 @@ async function loadAllData() {
     clientStore = clientRows.map(r => ({
       id: r.id, name: r.name||'',
       address: r.address||'', city: r.city||'', state: r.state||'',
-      zip: r.zip||'', phone: r.phone||'', website: r.website||'', notes: r.notes||''
+      zip: r.zip||'', phone: r.phone||'', website: r.website||'', notes: r.notes||'',
+      accountingEmail: r.accounting_email||''
     }));
     contactStore = contactRows.map(r => ({
       id: r.id, clientId: r.client_id||null,
