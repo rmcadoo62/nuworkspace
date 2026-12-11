@@ -280,10 +280,12 @@ async function _xeroRefresh(note) {
     html += row('Last daily check', _xeroWhen(st.lastKeepaliveAt));
   }
   if (st.lastError) html += row('Last error', `<span style="color:var(--red,#e05555)">${_xeroEsc(st.lastError)}</span>`);
+  if (st.status === 'connected') html += _xeroContactSection(st);
   if (st.status === 'disconnected') {
     html += `<div style="font-size:12.5px;color:var(--muted);line-height:1.55;margin-top:14px">Connect takes you to Xero's sign-in. Choose <b>NU Laboratories, Inc.</b> and click Allow access; you'll come straight back here. Only you sign in to Xero; everyone else uses the connection through NUWorkspace.</div>`;
   }
   body.innerHTML = html;
+  if (st.status === 'connected' && st.contactSyncEnabled) _xeroLoadContactIssues();
 
   const btns = [];
   if (st.status === 'connected') {
@@ -342,6 +344,80 @@ async function xeroDisconnect() {
   }
 }
 
+
+// ── Client -> Xero contact sync (Invoicing Phase 2) ─────────────────────────
+// Every client with a project gets a Xero contact (linked by name if one
+// exists, else created). Nightly at 1:27 am once switched on by the first
+// "Sync clients now". Clients that need a person are listed here.
+
+function _xeroContactSection(st) {
+  const s = st.lastContactSyncSummary;
+  const row = (k, v) => `<div style="display:flex;gap:12px;font-size:13px;padding:5px 0;border-bottom:1px solid var(--border)"><div style="width:150px;color:var(--muted);flex-shrink:0">${k}</div><div style="color:var(--text)">${v}</div></div>`;
+  let h = `<div style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:18px 0 4px">Clients &rarr; Xero contacts</div>`;
+  h += row('Nightly sync', st.contactSyncEnabled ? 'On &mdash; 1:27 am' : 'Off (turns on with the first Sync clients now)');
+  if (st.lastContactSyncAt && s) {
+    h += row('Last run', `${_xeroWhen(st.lastContactSyncAt)} &mdash; ${s.linked || 0} linked, ${s.created || 0} created, ${s.needsReview || 0} need review`);
+  }
+  h += `<div style="margin-top:10px">${_xeroBtn('Preview client sync', 'xeroPreviewContacts()', false)}</div>`;
+  h += `<div id="xeroContactsOut" style="margin-top:10px"></div>`;
+  return h;
+}
+
+function _xeroList(title, rows, showReason, open) {
+  if (!rows || !rows.length) return '';
+  const items = rows.map(r => `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:12.5px">
+      <div style="color:var(--text)">${_xeroEsc(r.client)}${r.xeroName && r.xeroName !== r.client ? ` <span style="color:var(--muted)">&rarr; ${_xeroEsc(r.xeroName)}</span>` : ''}</div>
+      ${showReason && r.reason ? `<div style="color:var(--red,#e05555);font-size:11.5px">${_xeroEsc(r.reason)}</div>` : ''}
+    </div>`).join('');
+  return `<details ${open ? 'open' : ''} style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:var(--text)">${title} (${rows.length})</summary>
+    <div style="max-height:220px;overflow:auto;margin-top:6px;padding-right:6px">${items}</div></details>`;
+}
+
+async function xeroPreviewContacts() {
+  const out = document.getElementById('xeroContactsOut');
+  if (!out) return;
+  out.innerHTML = `<div style="font-size:12.5px;color:var(--muted)">Checking Workspace clients against Xero&hellip;</div>`;
+  try {
+    const r = await _xeroCall('preview_contacts');
+    const s = r.summary || {};
+    let h = `<div style="font-size:12.5px;color:var(--text);line-height:1.55">${s.inScope || 0} clients with a project aren't linked to Xero yet (Xero has ${s.xeroContactsFound || 0} contacts). A sync would link <b>${s.linked || 0}</b> to existing Xero contacts, create <b>${s.toCreate || 0}</b>, and leave <b>${s.needsReview || 0}</b> for review. Nothing has been changed.</div>`;
+    h += _xeroList('Need review', r.needsReview, true, true);
+    h += _xeroList('Would link to an existing Xero contact', r.linked, false, false);
+    h += _xeroList('Would create in Xero', r.toCreate, false, false);
+    if ((s.linked || 0) + (s.toCreate || 0) > 0) {
+      h += `<div style="margin-top:12px;display:flex;gap:8px;align-items:center">${_xeroBtn('Sync clients now', 'xeroSyncContacts()', true)}<span style="font-size:11.5px;color:var(--muted)">Also turns on the nightly sync.</span></div>`;
+    }
+    out.innerHTML = h;
+  } catch (e) {
+    out.innerHTML = `<div style="color:var(--red,#e05555);font-size:12.5px">${_xeroEsc(e.message)}</div>`;
+  }
+}
+
+async function xeroSyncContacts() {
+  const out = document.getElementById('xeroContactsOut');
+  if (out) out.innerHTML = `<div style="font-size:12.5px;color:var(--muted)">Syncing clients to Xero&hellip; this can take a minute.</div>`;
+  try {
+    const r = await _xeroCall('sync_contacts');
+    const s = r.summary || {};
+    await _xeroRefresh({ ok: true, text: `Client sync done: ${s.linked || 0} linked, ${s.created || 0} created in Xero, ${s.needsReview || 0} need review.` });
+  } catch (e) {
+    if (out) out.innerHTML = `<div style="color:var(--red,#e05555);font-size:12.5px">${_xeroEsc(e.message)}</div>`;
+  }
+}
+
+async function _xeroLoadContactIssues() {
+  const out = document.getElementById('xeroContactsOut');
+  if (!out) return;
+  try {
+    const r = await _xeroCall('contact_issues');
+    const rows = r.needsReview || [];
+    out.innerHTML = rows.length
+      ? `<div style="font-size:12.5px;color:var(--text)">These clients aren't in Xero yet and need a look. Fix the name or city/state on the client card and the nightly sync picks them up.</div>` + _xeroList('Need review', rows, true, true)
+      : `<div style="font-size:12.5px;color:var(--muted)">No clients need review.</div>`;
+  } catch (e) {
+    out.innerHTML = `<div style="color:var(--red,#e05555);font-size:12.5px">${_xeroEsc(e.message)}</div>`;
+  }
+}
 
 // ===== COMPANY DOCUMENTS PANEL =====
 // Manager-only panel under Setup. Currently manages the Employee Handbook.

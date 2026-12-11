@@ -19,7 +19,9 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 // Tokens live only in public.xero_connection (RLS on, no policies: only this
 // function's service role can read it). The browser never sees a Xero token.
 //
-// Later features (client sync, invoice push, bills, cash) add actions here and
+//   POST {action:'sync_contacts'} with x-cron-key: nightly client sync (pg_cron).
+//
+// Later features (invoice push, bills, cash) add actions here and
 // call xeroFetch(), which handles token refresh.
 // ============================================================================
 
@@ -349,6 +351,9 @@ async function actionStatus(sb: any) {
     lastKeepaliveAt: c?.last_keepalive_at ?? null,
     lastError: c?.last_error ?? null,
     scopes: c?.scopes ?? null,
+    contactSyncEnabled: !!c?.contact_sync_enabled,
+    lastContactSyncAt: c?.last_contact_sync_at ?? null,
+    lastContactSyncSummary: c?.last_contact_sync_summary ?? null,
   });
 }
 
@@ -399,6 +404,230 @@ async function actionKeepalive(sb: any) {
   }
 }
 
+// ── Client -> Xero contact sync (Phase 2) ───────────────────────────────────
+// Scope: every client that has at least one project and no Xero contact yet,
+// except clients marked xero_exclude (NU Labs itself: we don't bill ourselves).
+// For each: work out its Xero name (city/state added only when another client
+// has the same name), then link to the one Xero contact with that name, or
+// create one. Anything unclear is left unlinked with a reason
+// (clients.xero_sync_error) for review in Setup > Xero Connection. Re-runs are
+// safe: linked clients drop out of scope; flagged ones are retried each night.
+
+const CONTACT_BATCH = 50;
+
+function normName(s: unknown) {
+  return String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+function cleanName(s: unknown) {
+  return String(s ?? "").trim().replace(/\s+/g, " ");
+}
+
+// Cursor-paged read (PostgREST caps a page at 1000 rows).
+async function fetchAllRows(sb: any, table: string, columns: string, apply?: (q: any) => any) {
+  const out: any[] = [];
+  let last: string | null = null;
+  for (let i = 0; i < 200; i++) {
+    let q = sb.from(table).select(columns).order("id").limit(1000);
+    if (apply) q = apply(q);
+    if (last) q = q.gt("id", last);
+    const { data, error } = await q;
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+    last = data[data.length - 1].id;
+  }
+  return out;
+}
+
+async function loadXeroContacts(sb: any) {
+  const all: any[] = [];
+  for (let page = 1; page <= 50; page++) {
+    const b = await xeroFetch(sb, `/api.xro/2.0/Contacts?page=${page}&pageSize=1000&includeArchived=true&summaryOnly=true`);
+    const list = b?.Contacts || [];
+    all.push(...list);
+    if (list.length < 1000) break;
+  }
+  return all;
+}
+
+function xeroNameFor(c: any, nameCounts: Map<string, number>): { name: string | null; reason?: string } {
+  const base = cleanName(c.name);
+  if (!base) return { name: null, reason: "Client has no name" };
+  if ((nameCounts.get(normName(base)) || 0) > 1) {
+    const loc = [c.city, c.state].map((x: any) => cleanName(x)).filter(Boolean).join(", ");
+    if (!loc) return { name: null, reason: "Shares its name with another client and has no city/state to tell them apart" };
+    return { name: `${base} (${loc})` };
+  }
+  return { name: base };
+}
+
+function contactPayload(c: any, name: string) {
+  const p: any = { Name: name.slice(0, 255), ContactNumber: c.id };
+  if (c.address || c.city || c.state || c.zip) {
+    p.Addresses = [{
+      AddressType: "POBOX",
+      AddressLine1: cleanName(c.address).slice(0, 500),
+      City: cleanName(c.city).slice(0, 255),
+      Region: cleanName(c.state).slice(0, 255),
+      PostalCode: cleanName(c.zip).slice(0, 50),
+    }];
+  }
+  if (c.phone) p.Phones = [{ PhoneType: "DEFAULT", PhoneNumber: cleanName(c.phone).slice(0, 50) }];
+  return p;
+}
+
+async function syncContacts(sb: any, opts: { dryRun: boolean; clientIds?: string[] }) {
+  const cols = "id, name, address, city, state, zip, phone, xero_contact_id, xero_exclude";
+  const allClients = await fetchAllRows(sb, "clients", cols);
+  const nameCounts = new Map<string, number>();
+  for (const c of allClients) nameCounts.set(normName(c.name), (nameCounts.get(normName(c.name)) || 0) + 1);
+
+  let scope: any[];
+  if (opts.clientIds && opts.clientIds.length) {
+    const want = new Set(opts.clientIds);
+    scope = allClients.filter((c) => want.has(c.id) && !c.xero_contact_id && !c.xero_exclude);
+  } else {
+    const pi = await fetchAllRows(sb, "project_info", "id, client_id", (q) => q.not("client_id", "is", null));
+    const withProject = new Set(pi.map((r: any) => r.client_id));
+    scope = allClients.filter((c) => withProject.has(c.id) && !c.xero_contact_id && !c.xero_exclude);
+  }
+
+  const usedIds = new Set(allClients.filter((c) => c.xero_contact_id).map((c) => c.xero_contact_id));
+  const xero = scope.length ? await loadXeroContacts(sb) : [];
+  const byName = new Map<string, any[]>();
+  for (const x of xero) {
+    const k = normName(x.Name);
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k)!.push(x);
+  }
+
+  // Xero names inside this run must be unique too.
+  const planned = scope.map((c) => ({ c, ...xeroNameFor(c, nameCounts) }));
+  const runCounts = new Map<string, number>();
+  for (const p of planned) if (p.name) runCounts.set(normName(p.name), (runCounts.get(normName(p.name)) || 0) + 1);
+
+  const link: any[] = [], create: any[] = [], flag: any[] = [];
+  for (const p of planned) {
+    if (!p.name) { flag.push({ c: p.c, name: null, reason: p.reason }); continue; }
+    if ((runCounts.get(normName(p.name)) || 0) > 1) {
+      flag.push({ c: p.c, name: p.name, reason: "Another client would get the same Xero name (same name and city)" });
+      continue;
+    }
+    const m = byName.get(normName(p.name)) || [];
+    if (m.length > 1) { flag.push({ c: p.c, name: p.name, reason: `${m.length} Xero contacts already have this name` }); continue; }
+    if (m.length === 1) {
+      const x = m[0];
+      if (x.ContactStatus === "ARCHIVED") { flag.push({ c: p.c, name: p.name, reason: "The matching Xero contact is archived" }); continue; }
+      if (usedIds.has(x.ContactID)) { flag.push({ c: p.c, name: p.name, reason: "The matching Xero contact is already linked to another client" }); continue; }
+      usedIds.add(x.ContactID);
+      link.push({ c: p.c, name: x.Name, xeroId: x.ContactID });
+      continue;
+    }
+    create.push({ c: p.c, name: p.name });
+  }
+
+  const nowIso = new Date().toISOString();
+  const created: any[] = [];
+  if (!opts.dryRun) {
+    for (let i = 0; i < create.length; i += CONTACT_BATCH) {
+      const batch = create.slice(i, i + CONTACT_BATCH);
+      try {
+        const res = await xeroFetch(sb, "/api.xro/2.0/Contacts?summarizeErrors=false", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ Contacts: batch.map((b) => contactPayload(b.c, b.name)) }),
+        });
+        const back = res?.Contacts || [];
+        batch.forEach((b, j) => {
+          const r = back[j];
+          const errs = (r?.ValidationErrors || []).map((e: any) => e.Message).filter(Boolean);
+          if (r && r.ContactID && !errs.length && r.StatusAttributeString !== "ERROR") {
+            created.push({ c: b.c, name: r.Name || b.name, xeroId: r.ContactID });
+          } else {
+            flag.push({ c: b.c, name: b.name, reason: "Xero refused it: " + (errs.join("; ") || "no reason given") });
+          }
+        });
+      } catch (e: any) {
+        for (const b of batch) flag.push({ c: b.c, name: b.name, reason: "Xero call failed: " + String(e.message || e).slice(0, 300) });
+      }
+    }
+
+    const writes: any[] = [
+      ...link.map((l) => ({ id: l.c.id, u: { xero_contact_id: l.xeroId, xero_contact_name: l.name, xero_synced_at: nowIso, xero_sync_error: null } })),
+      ...created.map((l) => ({ id: l.c.id, u: { xero_contact_id: l.xeroId, xero_contact_name: l.name, xero_synced_at: nowIso, xero_sync_error: null } })),
+      ...flag.map((f) => ({ id: f.c.id, u: { xero_contact_name: f.name, xero_synced_at: nowIso, xero_sync_error: f.reason } })),
+    ];
+    for (let i = 0; i < writes.length; i += 20) {
+      await Promise.all(writes.slice(i, i + 20).map(async (w) => {
+        const { error } = await sb.from("clients").update(w.u).eq("id", w.id);
+        if (error) console.error("client update failed", w.id, error.message);
+      }));
+    }
+  }
+
+  const row = (x: any) => ({ clientId: x.c.id, client: x.c.name, xeroName: x.name, ...(x.reason ? { reason: x.reason } : {}) });
+  const summary = {
+    dryRun: opts.dryRun,
+    at: nowIso,
+    inScope: scope.length,
+    xeroContactsFound: xero.length,
+    linked: link.length,
+    created: opts.dryRun ? 0 : created.length,
+    toCreate: opts.dryRun ? create.length : undefined,
+    needsReview: flag.length,
+  };
+  if (!opts.dryRun && !(opts.clientIds && opts.clientIds.length)) {
+    await sb.from("xero_connection").update({ last_contact_sync_at: nowIso, last_contact_sync_summary: summary }).eq("id", 1);
+  }
+  return {
+    summary,
+    linked: link.map(row),
+    created: opts.dryRun ? [] : created.map(row),
+    toCreate: opts.dryRun ? create.map(row) : [],
+    needsReview: flag.map(row),
+  };
+}
+
+async function actionPreviewContacts(sb: any) {
+  return json(await syncContacts(sb, { dryRun: true }));
+}
+
+// Manual "Sync clients now": runs for real and turns the nightly run on.
+async function actionSyncContactsManual(sb: any) {
+  const r = await syncContacts(sb, { dryRun: false });
+  await sb.from("xero_connection").update({ contact_sync_enabled: true }).eq("id", 1);
+  return json(r);
+}
+
+// Nightly (cron). Does nothing until the switch has been turned on.
+async function actionSyncContactsCron(sb: any) {
+  const c = await readConn(sb);
+  if (!c || c.status !== "connected" || !c.refresh_token) return json({ ok: true, skipped: "not connected" });
+  if (!c.contact_sync_enabled) return json({ ok: true, skipped: "contact sync is off" });
+  const r = await syncContacts(sb, { dryRun: false });
+  return json({ ok: true, summary: r.summary });
+}
+
+// One client, on demand (used by the Phase 3 invoice push as a backstop).
+async function actionEnsureContact(sb: any, body: any) {
+  const id = String(body.clientId || "");
+  if (!id) return json({ error: "clientId is required" }, 400);
+  const { data: c } = await sb.from("clients").select("id, xero_contact_id, xero_contact_name, xero_exclude").eq("id", id).maybeSingle();
+  if (!c) return json({ error: "Client not found" }, 404);
+  if (c.xero_contact_id) return json({ ok: true, xeroContactId: c.xero_contact_id, xeroName: c.xero_contact_name });
+  if (c.xero_exclude) return json({ ok: false, reason: "This client is set to stay out of Xero" });
+  const r = await syncContacts(sb, { dryRun: false, clientIds: [id] });
+  const hit = [...r.linked, ...r.created][0];
+  if (hit) return json({ ok: true, xeroName: hit.xeroName });
+  return json({ ok: false, reason: r.needsReview[0]?.reason || "Not synced" });
+}
+
+async function actionContactIssues(sb: any) {
+  const rows = await fetchAllRows(sb, "clients", "id, name, xero_contact_name, xero_sync_error",
+    (q) => q.not("xero_sync_error", "is", null).is("xero_contact_id", null));
+  return json({ needsReview: rows.map((r: any) => ({ clientId: r.id, client: r.name, xeroName: r.xero_contact_name, reason: r.xero_sync_error })) });
+}
+
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 Deno.serve(async (req: Request) => {
@@ -415,6 +644,11 @@ Deno.serve(async (req: Request) => {
       if (!(await cronKeyOk(sb, req))) return json({ error: "Forbidden" }, 403);
       return await actionKeepalive(sb);
     }
+    // Nightly contact sync from pg_cron (cron key, not a login).
+    if (action === "sync_contacts" && req.headers.get("x-cron-key")) {
+      if (!(await cronKeyOk(sb, req))) return json({ error: "Forbidden" }, 403);
+      return await actionSyncContactsCron(sb);
+    }
 
     const emp = await requireXeroAdmin(sb, req);
     if (!emp) return json({ error: "You need the Manage Xero Connection permission." }, 403);
@@ -424,6 +658,10 @@ Deno.serve(async (req: Request) => {
       case "status":     return await actionStatus(sb);
       case "test":       return await actionTest(sb);
       case "disconnect": return await actionDisconnect(sb);
+      case "preview_contacts": return await actionPreviewContacts(sb);
+      case "sync_contacts":    return await actionSyncContactsManual(sb);
+      case "ensure_contact":   return await actionEnsureContact(sb, body);
+      case "contact_issues":   return await actionContactIssues(sb);
       default:           return json({ error: `Unknown action: ${action}` }, 400);
     }
   } catch (e: any) {
