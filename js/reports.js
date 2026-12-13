@@ -1245,8 +1245,7 @@ async function renderRevenueProjectionReport() {
 
   const taskRow = t => `
     <tr>
-      <td style="padding:8px 14px;font-size:12.5px;color:var(--text)">
-        <span style="color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:11px">${t.projName}</span>
+      <td style="padding:6px 14px 6px 30px;font-size:12.5px;color:var(--text)">
         <div>${t.name||''}${t.needsReschedule ? ' <span style="font-size:10.5px;font-weight:600;color:var(--amber);background:rgba(201,168,0,0.12);padding:1px 6px;border-radius:4px;margin-left:4px">&#x21BB; Needs rescheduled</span>' : ''}</div>
       </td>
       <td style="padding:8px 14px;font-size:12px;color:var(--muted);text-align:right">${t.salesCat||'—'}</td>
@@ -1254,10 +1253,34 @@ async function renderRevenueProjectionReport() {
       <td style="text-align:right;padding:8px 14px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:600">${fmt$(t.fixedPrice)}</td>
     </tr>`;
 
+  // Group a task list by job number (project name), jobs ascending, tasks
+  // within a job by finish date then category. Each job gets a header row
+  // with its subtotal; task rows sit indented beneath it.
+  const jobGroupedRows = list => {
+    const byJob = {};
+    list.forEach(t => { (byJob[t.proj] = byJob[t.proj] || []).push(t); });
+    return Object.values(byJob)
+      .sort((a,b) => String(a[0].projName).localeCompare(String(b[0].projName), undefined, { numeric: true }))
+      .map(tasks => {
+        tasks.sort((a,b) =>
+          String(a.scheduledEnd||'').localeCompare(String(b.scheduledEnd||'')) ||
+          String(a.salesCat||'').localeCompare(String(b.salesCat||''), undefined, { numeric: true }));
+        const jobVal = tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
+        return `
+    <tr style="border-top:1px solid var(--border)">
+      <td colspan="3" style="padding:9px 14px 4px;font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;color:var(--text)">
+        <span style="cursor:pointer" onclick="ipOpenProject('${tasks[0].proj}')">${escapeHtml(tasks[0].projName)}</span>
+        <span style="font-family:'DM Sans',sans-serif;font-weight:400;font-size:11px;color:var(--muted);margin-left:6px">${tasks.length} task${tasks.length!==1?'s':''}</span>
+      </td>
+      <td style="text-align:right;padding:9px 14px 4px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:700">${fmt$(jobVal)}</td>
+    </tr>` + tasks.map(taskRow).join('');
+      }).join('');
+  };
+
   const tableHead = `
     <thead>
       <tr>
-        <th style="text-align:left;padding:10px 14px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Task / Project</th>
+        <th style="text-align:left;padding:10px 14px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Job / Task</th>
         <th style="text-align:right;padding:10px 14px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Cat</th>
         <th style="text-align:right;padding:10px 14px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Finishes</th>
         <th style="text-align:right;padding:10px 14px;font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Price</th>
@@ -1276,7 +1299,7 @@ async function renderRevenueProjectionReport() {
         <div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;overflow:hidden">
           <table style="width:100%;border-collapse:collapse">
             ${tableHead}
-            <tbody>${list.map(taskRow).join('')}</tbody>
+            <tbody>${jobGroupedRows(list)}</tbody>
           </table>
         </div>
       </div>`;
@@ -1292,7 +1315,7 @@ async function renderRevenueProjectionReport() {
       <div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;overflow:hidden">
         <table style="width:100%;border-collapse:collapse">
           ${tableHead}
-          <tbody>${unscheduled.length ? unscheduled.map(taskRow).join('') : `<tr><td colspan="4" style="padding:20px;text-align:center;color:var(--muted);font-size:12.5px">Everything's scheduled.</td></tr>`}</tbody>
+          <tbody>${unscheduled.length ? jobGroupedRows(unscheduled) : `<tr><td colspan="4" style="padding:20px;text-align:center;color:var(--muted);font-size:12.5px">Everything's scheduled.</td></tr>`}</tbody>
         </table>
       </div>
     </div>`;
