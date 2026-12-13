@@ -1250,7 +1250,7 @@ async function renderRevenueProjectionReport() {
       </td>
       <td style="padding:8px 14px;font-size:12px;color:var(--muted);text-align:right">${t.salesCat||'—'}</td>
       <td style="padding:8px 14px;font-size:12px;color:var(--muted);text-align:right">${t.scheduledEnd||'—'}</td>
-      <td style="text-align:right;padding:8px 14px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:600">${fmt$(t.fixedPrice)}</td>
+      <td style="text-align:right;padding:8px 14px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--muted);font-weight:500">${fmt$(t.fixedPrice)}</td>
     </tr>`;
 
   // Group a task list by job number (project name), jobs ascending, tasks
@@ -1267,12 +1267,12 @@ async function renderRevenueProjectionReport() {
           String(a.salesCat||'').localeCompare(String(b.salesCat||''), undefined, { numeric: true }));
         const jobVal = tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
         return `
-    <tr style="border-top:1px solid var(--border)">
-      <td colspan="3" style="padding:9px 14px 4px;font-family:'JetBrains Mono',monospace;font-size:12px;font-weight:700;color:var(--text)">
+    <tr style="background:rgba(46,158,98,0.12);border-top:1px solid var(--border)">
+      <td colspan="3" style="padding:9px 14px;font-family:'JetBrains Mono',monospace;font-size:12.5px;font-weight:700;color:var(--green)">
         <span style="cursor:pointer" onclick="ipOpenProject('${tasks[0].proj}')">${escapeHtml(tasks[0].projName)}</span>
-        <span style="font-family:'DM Sans',sans-serif;font-weight:400;font-size:11px;color:var(--muted);margin-left:6px">${tasks.length} task${tasks.length!==1?'s':''}</span>
+        <span style="font-family:'DM Sans',sans-serif;font-weight:400;font-size:11px;color:var(--green);margin-left:6px">· ${tasks.length} task${tasks.length!==1?'s':''}</span>
       </td>
-      <td style="text-align:right;padding:9px 14px 4px;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:700">${fmt$(jobVal)}</td>
+      <td style="text-align:right;padding:9px 14px;font-family:'JetBrains Mono',monospace;font-size:14.5px;color:var(--green);font-weight:700">${fmt$(jobVal)}</td>
     </tr>` + tasks.map(taskRow).join('');
       }).join('');
   };
