@@ -1323,6 +1323,8 @@ function refreshCrrBadge() {
   const badge = document.getElementById('crrBadge');
   if (!badge) return;
   if (typeof sb === 'undefined' || !sb) return;
+  // Skip when signed out: the anon role can't read crr_workups, so this would 401 every minute.
+  if (typeof currentEmployee === 'undefined' || !currentEmployee) return;
   sb.from('crr_workups')
     .select('quote_number', { count: 'exact', head: true })
     .neq('status', 'finished')

@@ -21,13 +21,14 @@ function isBallantineEmp(e) {
 
 // ===== DB HELPERS =====
 // ===== DB HELPERS =====
-async function dbFetch(table, query) {
+// orderCol: sort column for stable paging; defaults to created_at (some tables use another name).
+async function dbFetch(table, query, orderCol) {
   if (!sb) return [];
   const PAGE = 1000;
   let all = [], page = 0;
   while (true) {
     const { data, error } = await sb.from(table).select(query || '*')
-      .order('created_at', {ascending: true})
+      .order(orderCol || 'created_at', {ascending: true})
       .range(page * PAGE, page * PAGE + PAGE - 1);
     if (error) { console.error(table, error); break; }
     if (!data || data.length === 0) break;
@@ -179,7 +180,7 @@ async function loadAllData() {
         return rows;
       })(),
       fetchAllPages('test_articles', '*', 'created_at'),
-      dbFetch('project_contacts'),
+      dbFetch('project_contacts', '*', 'added_at'),
       (async () => {
         // Booking report needs current-year activity from CLOSED projects too.
         // taskStore is open-projects-only (the 145-vs-2252 perf cutoff), so closing a
