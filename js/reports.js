@@ -21,6 +21,21 @@ function rpToggleFilter() {
   if (typeof renderInProgressReport === 'function') renderInProgressReport();
 }
 
+// Billing Queue — grouped by job (Dec 13, 2026).
+// Completed tasks are grouped under their job. The job checkbox selects all its
+// tasks; individual tasks can be unchecked. Typing the Peachtree invoice # in the
+// job header and pressing Enter (or Bill) IS the billing step: the checked tasks
+// on that job get the Peachtree # and turn Billed. Nothing checked on the job =
+// bill all its tasks (after a confirm). Undo stays on the job's Invoicing tab.
+let bqInvDraft = {};   // projId -> Peachtree # typed but not yet applied
+let bqGroupIds = {};   // projId -> task ids shown in the queue for that job (last render)
+
+const BQ_NEED_PO_RE = /need(s)?\s+(an?\s+)?(updated|new)\s+po\b/i;
+
+function bqEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
 async function renderBillingQueue() {
   const el = document.getElementById('tab-billing');
   if (!el) return;
@@ -35,27 +50,95 @@ async function renderBillingQueue() {
   }
 
   const fmt$ = n => '$' + (n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const fmtD = t => t.completedDate ? new Date(t.completedDate+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : (t.due||'—');
 
   // Complete tasks from non-closed projects only
   const closedProjIds = new Set(projects.filter(p => (projectInfo[p.id]||{}).status === 'closed').map(p => p.id));
-  const tasks = taskStore.filter(t => t.status === 'complete' && !closedProjIds.has(t.proj) && t.revenueType !== 'nocharge').map(t => {
-    const proj = projects.find(p => p.id === t.proj) || {};
-    const info = projectInfo[t.proj] || {};
-    const emp  = employees.find(e => e.initials === t.assign) || {};
-    const client = (info.clientId && typeof clientStore !== 'undefined' && clientStore.find(c => c.id === info.clientId)) || null;
-    return { ...t, projName: proj.name || '—', projId: t.proj, empName: emp.name || t.assign || '—', clientName: (client && client.name) || info.client || '—' };
-  }).sort((a,b) => (a.projName||'').localeCompare(b.projName||''));
+  const tasks = taskStore.filter(t => t.status === 'complete' && !closedProjIds.has(t.proj) && t.revenueType !== 'nocharge');
 
-  const totalVal  = tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
-  const selVal    = tasks.filter(t => bqSelected.has(t._id)).reduce((s,t) => s + (t.fixedPrice||0), 0);
-  const allChecked = tasks.length > 0 && tasks.every(t => bqSelected.has(t._id));
+  // Group by job
+  const groupMap = {};
+  tasks.forEach(t => {
+    if (!groupMap[t.proj]) {
+      const proj = projects.find(p => p.id === t.proj) || {};
+      const info = projectInfo[t.proj] || {};
+      const client = (info.clientId && typeof clientStore !== 'undefined' && clientStore.find(c => c.id === info.clientId)) || null;
+      // Job-level hold = the job's Need Updated PO flag only. A task can carry its own PO
+      // (tasks.po_number, e.g. "NEED UPDATED PO" on an added task) — shown on that task's row.
+      groupMap[t.proj] = { projId: t.proj, projName: proj.name || '—', clientName: (client && client.name) || info.client || '—',
+        po: info.po || '', needPo: !!info.needUpdatedPo, tasks: [] };
+    }
+    groupMap[t.proj].tasks.push(t);
+  });
+  const groups = Object.values(groupMap).sort((a,b) => (a.projName||'').localeCompare(b.projName||'', undefined, {numeric:true}));
+  groups.forEach(g => g.tasks.sort((a,b) => (a.taskNum||0) - (b.taskNum||0)));
+
+  // Drop selections for tasks no longer in the queue
+  const shown = new Set(tasks.map(t => t._id));
+  [...bqSelected].forEach(id => { if (!shown.has(id)) bqSelected.delete(id); });
+  bqGroupIds = {};
+  groups.forEach(g => { bqGroupIds[g.projId] = g.tasks.map(t => t._id); });
+
+  const totalVal = tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
+  const selTasks = tasks.filter(t => bqSelected.has(t._id));
+  const selVal   = selTasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
+  const selJobs  = new Set(selTasks.map(t => t.proj)).size;
+
+  const groupHtml = g => {
+    const ids = g.tasks.map(t => t._id);
+    const nSel = ids.filter(id => bqSelected.has(id)).length;
+    const all = nSel === ids.length, partial = nSel > 0 && !all;
+    const jobVal = g.tasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
+    const pickVal = g.tasks.filter(t => bqSelected.has(t._id)).reduce((s,t) => s + (t.fixedPrice||0), 0);
+    const note = nSel ? `${nSel} of ${ids.length} selected` : `${ids.length} task${ids.length!==1?'s':''}`;
+    return `
+    <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-bottom:12px">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;background:${nSel?'rgba(192,132,252,0.08)':'var(--surface2)'}">
+        <input type="checkbox" class="bq-cb" ${all?'checked':''} ${partial?'data-bq-partial="1"':''} onchange="bqToggleJob('${g.projId}')" title="Select all tasks on this job">
+        <a href="#" class="bq-proj-badge" style="font-size:12px;padding:3px 9px;text-decoration:none;color:var(--blue);cursor:pointer" onclick="event.preventDefault();selectProjectById('${g.projId}')" title="Open job ${bqEsc(g.projName)}">${bqEsc(g.projName)} &#x2197;</a>
+        <span style="font-weight:600;font-size:13.5px">${bqEsc(g.clientName)}</span>
+        ${g.po ? `<span style="font-size:11.5px;color:var(--muted)">PO ${bqEsc(g.po)}</span>` : ''}
+        ${g.needPo ? `<span style="font-size:11px;font-weight:700;color:var(--red);background:rgba(208,64,64,0.10);border:1px solid rgba(208,64,64,0.35);border-radius:12px;padding:2px 9px" title="This job needs an updated PO">&#x26A0; Need Updated PO</span>` : ''}
+        <span style="flex:1"></span>
+        <span style="font-size:11.5px;color:var(--muted)">${note}</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:12.5px;font-weight:700;color:var(--green);min-width:92px;text-align:right">${fmt$(nSel ? pickVal : jobVal)}</span>
+        <input type="text" id="bqInv_${g.projId}" value="${bqEsc(bqInvDraft[g.projId]||'')}" placeholder="Peachtree INV #"
+          style="width:118px;background:rgba(251,191,36,0.08);border:1px solid #f59e0b;border-radius:5px;padding:5px 8px;font-size:11.5px;font-family:'JetBrains Mono',monospace;color:var(--text);outline:none"
+          oninput="bqInvDraft['${g.projId}']=this.value;bqUpdateBillAll()"
+          onkeydown="if(event.key==='Enter'||event.key==='Tab'&&!event.shiftKey){event.preventDefault();bqNextInv('${g.projId}')}"
+          onfocus="this.style.borderColor='var(--blue)'" onblur="this.style.borderColor='#f59e0b'">
+        <button class="btn" style="background:#c084fc;color:#fff;font-size:11.5px;padding:5px 12px" onclick="bqBillJob('${g.projId}')" title="Mark the checked tasks (or all, if none are checked) Billed under this Peachtree invoice #">Bill</button>
+      </div>
+      <table class="bq-table" style="table-layout:fixed">
+        <thead><tr>
+          <th class="check-col"></th>
+          <th>Task</th>
+          <th style="width:110px">Completed</th>
+          <th style="width:120px;text-align:right">Price</th>
+        </tr></thead>
+        <tbody>
+          ${g.tasks.map(t => `
+            <tr class="${bqSelected.has(t._id)?'bq-selected':''}" onclick="bqToggleRow('${t._id}')" style="cursor:pointer">
+              <td onclick="event.stopPropagation()"><input type="checkbox" class="bq-cb" ${bqSelected.has(t._id)?'checked':''} onchange="bqToggleRow('${t._id}')"></td>
+              <td>${t.taskNum?`<span style="font-size:10px;color:var(--muted);font-family:'JetBrains Mono',monospace;margin-right:5px">#${t.taskNum}</span>`:''}${bqEsc(t.name)}${
+                t.poNumber && BQ_NEED_PO_RE.test(t.poNumber)
+                  ? ` <span style="font-size:10.5px;font-weight:700;color:var(--red);background:rgba(208,64,64,0.10);border:1px solid rgba(208,64,64,0.35);border-radius:10px;padding:1px 7px;margin-left:6px" title="This task needs an updated PO">&#x26A0; Need Updated PO</span>`
+                  : (t.poNumber && t.poNumber.trim() !== (g.po||'').trim() ? ` <span style="font-size:10.5px;color:var(--muted);margin-left:6px">PO ${bqEsc(t.poNumber)}</span>` : '')
+              }</td>
+              <td style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace">${fmtD(t)}</td>
+              <td style="text-align:right;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:600">${t.fixedPrice ? fmt$(t.fixedPrice) : '—'}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  };
 
   el.innerHTML = `
     <div style="max-width:1000px">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
         <div>
           <div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--text)">&#x1F4B3; Billing Queue</div>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px">All completed tasks ready to be billed — select and mark billed in bulk</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px">Completed tasks by job. Check the tasks, type each job's Peachtree invoice #, then Bill that job — or Bill All to do every job with a # at once.</div>
         </div>
         <button class="btn btn-ghost" style="font-size:12px" onclick="renderBillingQueue()">&#x21BB; Refresh</button>
         <button class="btn btn-ghost" style="font-size:12px;color:var(--red)" onclick="bulkMarkNoCharge()">🚫 Remove No Charge</button>
@@ -69,93 +152,150 @@ async function renderBillingQueue() {
         </div>
         <div class="bq-sum-card">
           <div class="bq-sum-label">Selected</div>
-          <div class="bq-sum-val" style="color:#c084fc" id="bqSelVal">${fmt$(selVal)}</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:2px" id="bqSelCount">${bqSelected.size} task${bqSelected.size!==1?'s':''}</div>
+          <div class="bq-sum-val" style="color:#c084fc">${fmt$(selVal)}</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px">${selTasks.length} task${selTasks.length!==1?'s':''} · ${selJobs} job${selJobs!==1?'s':''}</div>
         </div>
         <div class="bq-sum-card">
-          <div class="bq-sum-label">Projects</div>
-          <div class="bq-sum-val" style="color:var(--blue)">${new Set(tasks.map(t=>t.projId)).size}</div>
+          <div class="bq-sum-label">Jobs</div>
+          <div class="bq-sum-val" style="color:var(--blue)">${groups.length}</div>
           <div style="font-size:11px;color:var(--muted);margin-top:2px">with complete tasks</div>
         </div>
       </div>
 
+      ${tasks.length ? `
+      <div class="bq-toolbar" style="background:var(--surface2);border-radius:8px;padding:9px 14px">
+        <div class="bq-sel-info">Type the Peachtree # on each job you're billing (Enter jumps to the next job). Jobs with a # but nothing checked bill all their tasks.</div>
+        <button id="bqBillAllBtn" class="btn" style="background:#c084fc;color:#fff;font-size:12px;padding:7px 18px" onclick="bqBillAll()">&#x2714; Bill All</button>
+      </div>` : ''}
       ${tasks.length === 0 ? `
         <div style="text-align:center;padding:48px;color:var(--muted)">
           <div style="font-size:40px;margin-bottom:12px">&#x2705;</div>
           <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">All caught up!</div>
           <div style="font-size:13px">No completed tasks waiting to be billed.</div>
         </div>
-      ` : `
-        <div class="bq-toolbar">
-          <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;color:var(--muted)">
-            <input type="checkbox" class="bq-cb" ${allChecked?'checked':''} onchange="bqToggleAll(this)" title="Select all">
-            <span>${allChecked ? 'Deselect all' : 'Select all'} (${tasks.length})</span>
-          </label>
-          <div class="bq-sel-info" id="bqSelInfo">${bqSelected.size > 0 ? bqSelected.size+' selected — '+fmt$(selVal) : 'No tasks selected'}</div>
-          <button class="btn" style="background:#c084fc;color:#fff;border-color:#c084fc;font-size:12px;padding:7px 18px;opacity:${bqSelected.size>0?1:0.4};pointer-events:${bqSelected.size>0?'auto':'none'}"
-            onclick="confirmBulkBill()">&#x2714; Mark Selected as Billed</button>
-        </div>
-
-        <table class="bq-table">
-          <thead><tr>
-            <th class="check-col"></th>
-            <th>Task</th>
-            <th>Project</th>
-            <th>Client</th>
-            <th>Assignee</th>
-            <th style="text-align:right">Price</th>
-            <th>Completed Date</th>
-            <th>PeachTree Inv #</th>
-          </tr></thead>
-          <tbody>
-            ${tasks.map(t => `
-              <tr class="${bqSelected.has(t._id)?'bq-selected':''}" onclick="bqToggleRow('${t._id}')" style="cursor:pointer">
-                <td onclick="event.stopPropagation()">
-                  <input type="checkbox" class="bq-cb" ${bqSelected.has(t._id)?'checked':''} onchange="bqToggleRow('${t._id}')">
-                </td>
-                <td>
-                  ${t.taskNum?`<span style="font-size:10px;color:var(--muted);font-family:'JetBrains Mono',monospace;margin-right:5px">#${t.taskNum}</span>`:''}
-                  ${t.name}
-                </td>
-                <td><span class="bq-proj-badge">${t.projName}</span></td>
-                <td style="font-size:12px;color:var(--muted)">${t.clientName}</td>
-                <td>
-                  <div style="display:flex;align-items:center;gap:6px">
-                    <div class="itt-av" style="background:${(employees.find(e=>e.initials===t.assign)||{color:'#555'}).color};width:20px;height:20px;font-size:9px">${t.assign||'?'}</div>
-                    <span style="font-size:12px">${t.empName}</span>
-                  </div>
-                </td>
-                <td style="text-align:right;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:600">${t.fixedPrice ? fmt$(t.fixedPrice) : '—'}</td>
-                <td style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace">${t.completedDate ? new Date(t.completedDate+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : (t.due||'—')}</td>
-                <td onclick="event.stopPropagation()" style="padding:4px 8px">
-                  <input type="text" value="${t.peachtreeInv||''}"
-                    placeholder="INV-"
-                    style="width:90px;background:${t.peachtreeInv?'var(--surface2)':'rgba(251,191,36,0.08)'};border:1px solid ${t.peachtreeInv?'var(--border)':'#f59e0b'};border-radius:5px;padding:4px 7px;font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--text);outline:none"
-                    onchange="savePeachtreeInv('${t._id}', this.value)"
-                    onfocus="this.style.borderColor='var(--blue)'"
-                    onblur="this.style.borderColor=this.value?'var(--border)':'#f59e0b'">
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-          <tfoot>
-            <tr>
-              <td colspan="5" style="font-size:11px;color:var(--muted);padding:10px 12px;font-weight:600">TOTAL</td>
-              <td style="text-align:right;font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--green);padding:10px 12px">${fmt$(totalVal)}</td>
-              <td></td>
-              <td></td>
-            </tr>
-          </tfoot>
-        </table>
-      `}
+      ` : groups.map(groupHtml).join('')}
     </div>
   `;
+  el.querySelectorAll('input[data-bq-partial="1"]').forEach(cb => { cb.indeterminate = true; });
+  bqUpdateBillAll();
+}
+
+// Jobs that have a Peachtree # typed: [{projId, inv, ids}] — checked tasks, or all of the job's tasks if none are checked.
+function bqPendingJobs() {
+  return Object.keys(bqGroupIds).map(projId => {
+    const inp = document.getElementById('bqInv_' + projId);
+    const inv = ((inp && inp.value) || bqInvDraft[projId] || '').trim();
+    if (!inv) return null;
+    const all = bqGroupIds[projId] || [];
+    const picked = all.filter(id => bqSelected.has(id));
+    return { projId, inv, ids: picked.length ? picked : all, whole: !picked.length };
+  }).filter(Boolean);
+}
+
+function bqUpdateBillAll() {
+  const btn = document.getElementById('bqBillAllBtn');
+  if (!btn) return;
+  const n = bqPendingJobs().length;
+  btn.innerHTML = '&#x2714; Bill All' + (n ? ' (' + n + ' job' + (n!==1?'s':'') + ')' : '');
+  btn.style.opacity = n ? 1 : 0.45;
+  btn.style.pointerEvents = n ? 'auto' : 'none';
+}
+
+function bqNextInv(projId) {
+  const order = Object.keys(bqGroupIds);
+  const next = order[order.indexOf(projId) + 1];
+  const inp = next && document.getElementById('bqInv_' + next);
+  if (inp) inp.focus(); else { const b = document.getElementById('bqBillAllBtn'); if (b) b.focus(); }
+}
+
+function bqBillAll() {
+  const jobs = bqPendingJobs();
+  if (!jobs.length) { toast('⚠ Type a Peachtree invoice # on at least one job'); return; }
+  const fmt$ = n => '$' + (n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const lines = jobs.map(j => {
+    const p = projects.find(x => x.id === j.projId) || {};
+    const amt = j.ids.reduce((s,id) => s + ((taskStore.find(t => t._id === id)||{}).fixedPrice||0), 0);
+    return `${p.name || ''} → #${j.inv}: ${j.ids.length} task${j.ids.length!==1?'s':''}${j.whole?' (all)':''}, ${fmt$(amt)}`;
+  });
+  showConfirmModal(
+    'Mark these Billed?\n\n' + lines.join('\n'),
+    async () => { for (const j of jobs) await bqApplyBilled(j.projId, j.ids, j.inv, true); bqFinishBilling(jobs); },
+    { title: 'Bill All', btnTxt: 'Yes, Bill ' + jobs.length + ' Job' + (jobs.length!==1?'s':''), color: '#c084fc', icon: '&#x1F4B3;' }
+  );
+  // The confirm message is plain text; let its line breaks show (harmless for other confirms, which have none).
+  const _m = document.getElementById('confirmDeleteMsg'); if (_m) _m.style.whiteSpace = 'pre-line';
+}
+
+function bqFinishBilling(jobs) {
+  const nTasks = jobs.reduce((s,j) => s + j.ids.length, 0);
+  toast(`✓ ${nTasks} task${nTasks!==1?'s':''} on ${jobs.length} job${jobs.length!==1?'s':''} billed`);
+  renderBillingQueue();
+  if (typeof renderInProgressReport === 'function') renderInProgressReport();
+  if (typeof renderDashboard === 'function') renderDashboard();
 }
 
 function bqToggleRow(taskId) {
   if (bqSelected.has(taskId)) bqSelected.delete(taskId);
   else bqSelected.add(taskId);
   renderBillingQueue();
+}
+
+function bqToggleJob(projId) {
+  const ids = bqGroupIds[projId] || [];
+  const all = ids.length > 0 && ids.every(id => bqSelected.has(id));
+  ids.forEach(id => { if (all) bqSelected.delete(id); else bqSelected.add(id); });
+  renderBillingQueue();
+}
+
+function bqBillJob(projId) {
+  const inp = document.getElementById('bqInv_' + projId);
+  const inv = ((inp && inp.value) || bqInvDraft[projId] || '').trim();
+  if (!inv) { toast('⚠ Type the Peachtree invoice # first'); if (inp) inp.focus(); return; }
+  const ids = bqGroupIds[projId] || [];
+  const picked = ids.filter(id => bqSelected.has(id));
+  const proj = projects.find(p => p.id === projId) || {};
+  if (picked.length) { bqApplyBilled(projId, picked, inv); return; }
+  showConfirmModal(
+    `No tasks are checked on job ${proj.name || ''}. Mark all ${ids.length} task${ids.length!==1?'s':''} Billed under Peachtree #${inv}?`,
+    () => bqApplyBilled(projId, ids, inv),
+    { title: 'Bill whole job', btnTxt: 'Yes, Bill All', color: '#c084fc', icon: '&#x1F4B3;' }
+  );
+}
+
+async function bqApplyBilled(projId, ids, inv, quiet) {
+  if (!ids.length) return;
+  // Local date (toISOString is UTC and rolls to tomorrow after 7 pm Eastern).
+  const _d = new Date();
+  const today = _d.getFullYear() + '-' + String(_d.getMonth()+1).padStart(2,'0') + '-' + String(_d.getDate()).padStart(2,'0');
+  const rows = ids.map(id => taskStore.find(x => x._id === id)).filter(Boolean);
+  rows.forEach(t => {
+    t.status = 'billed';
+    t.peachtreeInv = inv;
+    if (!t.billedDate)    t.billedDate    = today;
+    if (!t.completedDate) t.completedDate = today;
+  });
+  let failed = 0;
+  if (sb) {
+    const results = await Promise.all(rows.map(t => sb.from('tasks').update({
+      status:         'billed',
+      peachtree_inv:  inv,
+      billed_date:    t.billedDate,
+      completed_date: t.completedDate,
+    }).eq('id', t._id)));
+    results.forEach((r, i) => { if (r.error) { failed++; console.error('bqApplyBilled', rows[i]._id, r.error); } });
+  }
+  // The queue writes straight to Supabase (bypassing inlineSave), so recompute the job status here.
+  if (typeof computeAndApplyJobStatus === 'function') await computeAndApplyJobStatus(projId);
+  ids.forEach(id => bqSelected.delete(id));
+  delete bqInvDraft[projId];
+  const proj = projects.find(p => p.id === projId) || {};
+  if (quiet) { if (failed) toast(`⚠ ${failed} task${failed!==1?'s':''} on ${proj.name || 'a job'} did not save — press Refresh and check`); return; }
+  toast(failed
+    ? `⚠ ${failed} of ${rows.length} task${rows.length!==1?'s':''} on ${proj.name || 'the job'} did not save — press Refresh and check`
+    : `✓ ${rows.length} task${rows.length!==1?'s':''} on ${proj.name || 'the job'} billed — Peachtree #${inv}`);
+  renderBillingQueue();
+  if (typeof renderInProgressReport === 'function') renderInProgressReport();
+  if (typeof renderDashboard === 'function') renderDashboard();
 }
 
 async function bulkNoChargeByProject(...namePatterns) {
@@ -200,75 +340,12 @@ async function bulkMarkNoCharge() {
   renderBillingQueue();
 }
 
-function bqToggleAll(cb) {
-  const tasks = taskStore.filter(t => t.status === 'complete');
-  if (cb.checked) tasks.forEach(t => bqSelected.add(t._id));
-  else bqSelected.clear();
-  renderBillingQueue();
-}
-
 async function savePeachtreeInv(taskId, val) {
   const t = taskStore.find(x => x._id === taskId);
   if (!t) return;
   t.peachtreeInv = val.trim();
   if (sb) sb.from('tasks').update({ peachtree_inv: t.peachtreeInv || null }).eq('id', taskId)
     .then(({error}) => { if (error) console.error('savePeachtreeInv', error); });
-}
-
-function confirmBulkBill() {
-  if (bqSelected.size === 0) return;
-  const fmt$ = n => '$' + (n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-  const selTasks = taskStore.filter(t => bqSelected.has(t._id));
-  const missing = selTasks.filter(t => !t.peachtreeInv);
-  if (missing.length > 0) {
-    toast(`⚠ ${missing.length} task${missing.length>1?'s':''} missing PeachTree Inv # — required before billing`, 'error');
-    return;
-  }
-  const selVal = selTasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
-  showConfirmModal(
-    `Mark ${bqSelected.size} task${bqSelected.size!==1?'s':''} (${fmt$(selVal)}) as Billed? This will update their status across all projects.`,
-    bulkMarkBilled,
-    { title: 'Confirm Billing', btnTxt: 'Yes, Mark Billed', color: '#c084fc', icon: '&#x1F4B3;' }
-  );
-}
-
-async function bulkMarkBilled() {
-  const ids = [...bqSelected];
-  const today = new Date().toISOString().split('T')[0];
-  const affectedProjIds = new Set();
-  ids.forEach(id => {
-    const t = taskStore.find(x => x._id === id);
-    if (!t) return;
-    t.status = 'billed';
-    if (!t.billedDate)    t.billedDate    = today;
-    if (!t.completedDate) t.completedDate = today;
-    if (t.proj) affectedProjIds.add(t.proj);
-  });
-  if (sb) {
-    for (const id of ids) {
-      const t = taskStore.find(x => x._id === id);
-      const { error } = await sb.from('tasks').update({
-        status:         'billed',
-        billed_date:    t.billedDate,
-        completed_date: t.completedDate,
-      }).eq('id', id);
-      if (error) console.error('bulkMarkBilled', error);
-    }
-  }
-  // Billing Queue writes straight to Supabase, bypassing inlineSave() — the
-  // one path everything else uses to trigger a job-status recompute. Without
-  // this, every job billed here would silently keep showing its pre-billing
-  // status until someone happened to touch a task on it later. Bulk billing
-  // routinely spans multiple jobs at once, so recompute each one affected.
-  if (typeof computeAndApplyJobStatus === 'function') {
-    for (const projId of affectedProjIds) {
-      await computeAndApplyJobStatus(projId);
-    }
-  }
-  bqSelected.clear();
-  renderBillingQueue();
-  renderInProgressReport();
-  renderDashboard();
 }
 
 // Each report is also its own page in the sidebar (Billing Queue under Billing,

@@ -357,7 +357,7 @@ function plFromArticle(articleId, dir, receipt, preIds) {
   if (!art) { plToast('Save the article first'); return; }
   if (typeof closeArticleModal === 'function') closeArticleModal();
   // Other un-shipped articles on the same job (or same client when there's no job).
-  const siblings = articleStore.filter(a => a._id !== art._id && a.status !== 'shipped' &&
+  const siblings = articleStore.filter(a => a._id !== art._id && (typeof artIsHere === 'function' ? artIsHere(a) : a.status !== 'shipped') &&
     ((art.receiptId && a.receiptId === art.receiptId) ||
      (art.projId ? a.projId === art.projId : (art.clientId && a.clientId === art.clientId))));
   const proj = plProject(art.projId);
@@ -365,7 +365,7 @@ function plFromArticle(articleId, dir, receipt, preIds) {
     <div class="pl-meta">${dir === 'incoming' ? 'Tick everything the customer left with us.' : 'Tick everything going in this shipment.'}</div>
     <div class="pl-art-list">
       ${[art, ...siblings].map(a => `<label class="pl-choice"><input type="checkbox" class="plArt" value="${a._id}" ${a._id === art._id || (preIds && preIds.includes(a._id)) ? 'checked' : ''} />
-        <span>${plEsc(a.desc)} <span class="pl-dim">· ${a.status === 'in_storage' ? 'in storage' : 'in house'}${a.receivedDate ? ' · received ' + plFmt(a.receivedDate) : ''}</span></span></label>`).join('')}
+        <span>${plEsc(a.desc)} <span class="pl-dim">· ${a.status === 'in_storage' ? 'in storage' : 'in house'}${a.owner === 'nu_labs' ? ' · NU Labs property' : ''}${a.receivedDate ? ' · received ' + plFmt(a.receivedDate) : ''}</span></span></label>`).join('')}
     </div>`,
     `<button class="btn btn-ghost" onclick="plCloseModal()">Cancel</button>
      <button class="btn btn-primary" style="margin-left:auto" onclick="plConfirmArticles('${art._id}','${dir}')">Continue</button>`);
@@ -785,6 +785,8 @@ async function plMarkShipped() {
     }
   }
   const one = await plLoadOne(h.id); if (one) plRenderEditor(one.header);
+  // Customer items gone home → offer to close out our own stand/fixtures still here (clients.js).
+  if (artIds.length && typeof artOfferRetain === 'function') await artOfferRetain(artIds);
   if (typeof renderShippingGlobal === 'function' && document.getElementById('panel-shipping')?.classList.contains('active')) renderShippingGlobal();
   if (typeof renderShippingProjTab === 'function' && typeof activeProjectId !== 'undefined' && activeProjectId &&
       document.getElementById('shippingProjWrap')) renderShippingProjTab(activeProjectId);

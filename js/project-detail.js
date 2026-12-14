@@ -412,7 +412,7 @@ function renderInfoSheet(projId) {
             ].map(([k,l]) => '<option value="'+k+'" '+(info.status===k?'selected':'')+(k==='closing'?' disabled':'')+'>'+l+'</option>').join('')}
           </select>
           ${(()=>{
-            const inHouse = articleStore.filter(a => a.projId === projId && !a.shippedDate);
+            const inHouse = articleStore.filter(a => a.projId === projId && (typeof artIsHere === 'function' ? artIsHere(a) : !a.shippedDate));
             if (!inHouse.length) return '';
             return `<div onclick="switchProjTab('sub-shipping')" title="${inHouse.length} test article${inHouse.length>1?'s':''} in house — click to view"
               style="display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:20px;font-size:11px;font-weight:700;cursor:pointer;

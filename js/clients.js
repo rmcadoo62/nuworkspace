@@ -29,8 +29,78 @@ function mapArticle(r) {
     carrier: r.carrier||'',
     notes: r.notes||'',
     status: r.status || derived,
+    owner: r.owner === 'nu_labs' ? 'nu_labs' : 'client',
+    retainedDate: r.retained_date||'',
+    retainedBy: r.retained_by||'',
+    retainedNote: r.retained_note||'',
     createdAt: r.created_at ? r.created_at.split('T')[0] : '',
   };
+}
+
+// ---- Ownership + Retained close-out (Dec 14, 2026) ----
+// owner: 'client' (default) or 'nu_labs' — our own stand/fixture that travels with a
+// job. status 'retained': NU Labs property closed out of the log without shipping.
+// "Still here" = In House or In Storage; Shipped and Retained are both closed.
+function artIsHere(a) { return !!a && (a.status === 'in_house' || a.status === 'in_storage'); }
+function artClosedDate(a) { return a.status === 'shipped' ? a.shippedDate : a.status === 'retained' ? a.retainedDate : ''; }
+function artOwnerPill(a) {
+  return a && a.owner === 'nu_labs'
+    ? ' <span title="NU Labs property — ours, stays here" style="display:inline-block;vertical-align:1px;margin-left:6px;font-size:9.5px;font-weight:700;letter-spacing:.4px;padding:1px 6px;border-radius:8px;background:rgba(124,108,200,0.12);color:#8a7fd0;border:1px solid rgba(124,108,200,0.3)">NU LABS</span>'
+    : '';
+}
+function artLocalToday() { return new Date().toLocaleDateString('en-CA'); }
+function artMe() { return (typeof currentEmployee !== 'undefined' && currentEmployee && currentEmployee.name) || null; }
+
+// Close out as Retained: marks NU Labs-owned, stamps date/by/note. Returns true on success.
+async function artRetain(ids, note) {
+  if (!ids.length) return false;
+  const today = artLocalToday(), me = artMe();
+  const { error } = await sb.from('test_articles')
+    .update({ status: 'retained', owner: 'nu_labs', retained_date: today, retained_by: me, retained_note: note || null })
+    .in('id', ids);
+  if (error) { toast('⚠ Close-out error: ' + error.message); return false; }
+  articleStore.forEach(a => {
+    if (!ids.includes(a._id)) return;
+    Object.assign(a, { status: 'retained', owner: 'nu_labs', retainedDate: today, retainedBy: me || '', retainedNote: note || '' });
+    const projLabel = projects.find(p => p.id === a.projId)?.name || a.desc;
+    if (typeof logActivity === 'function') logActivity('shipping', a._id, projLabel, `🏷 Retained (NU Labs property): ${a.desc}${note ? ' — ' + note : ''}`);
+  });
+  return true;
+}
+
+function artRefreshViews(projId) {
+  const pid = projId || activeProjectId;
+  if (document.getElementById('panel-shipping')?.classList.contains('active')) renderShippingGlobal();
+  if (pid && document.getElementById('sub-shipping')?.classList.contains('active')) renderShippingProjTab(pid);
+  if (pid && typeof renderInfoSheet === 'function') renderInfoSheet(pid);
+}
+
+// "Close out" button in the article window — the after-the-fact fix when nobody
+// ticked NU Labs property up front. Reopen by setting Status back to In House.
+async function articleCloseOut() {
+  const a = articleStore.find(x => x._id === _editingArticleId);
+  if (!a || !artIsHere(a)) return;
+  const note = prompt(`Close out "${a.desc}" as Retained?\n\nIt is marked NU Labs property and comes off the in-house list. Nothing ships.\n\nNote (optional):`, 'NU Labs property — stays here');
+  if (note === null) return;
+  if (!(await artRetain([a._id], note.trim()))) return;
+  closeArticleModal();
+  artRefreshViews(a.projId);
+  toast('🏷 Closed out — retained');
+}
+
+// After customer items ship: any job that now has no customer-owned items here but
+// still has NU Labs-owned ones gets a prompt to close those out. Returns true if any were.
+async function artOfferRetain(shippedIds) {
+  const pids = [...new Set(articleStore.filter(a => shippedIds.includes(a._id) && a.projId && a.owner !== 'nu_labs').map(a => a.projId))];
+  let any = false;
+  for (const pid of pids) {
+    const here = articleStore.filter(a => a.projId === pid && artIsHere(a));
+    if (!here.length || here.some(a => a.owner !== 'nu_labs')) continue;
+    const proj = projects.find(p => p.id === pid);
+    if (!confirm(`All of the customer's items on ${proj ? proj.name : 'this job'} have shipped.\n\nStill here, marked NU Labs property:\n${here.map(a => '  • ' + a.desc).join('\n')}\n\nClose ${here.length > 1 ? 'them' : 'it'} out as Retained (stays here, off the in-house list)?`)) continue;
+    if (await artRetain(here.map(a => a._id), 'NU Labs property — stays here')) any = true;
+  }
+  return any;
 }
 
 function openShippingPanel(el) {
@@ -54,13 +124,13 @@ function renderShippingGlobal() {
   cutoff.setDate(cutoff.getDate() - 30);
   const cutoffStr = cutoff.toISOString().split('T')[0];
 
-  const isArchived = a => a.status === 'shipped' && !!a.shippedDate && a.shippedDate < cutoffStr;
+  const isArchived = a => (a.status === 'shipped' || a.status === 'retained') && !!artClosedDate(a) && artClosedDate(a) < cutoffStr;
 
   const inHouseCount   = articleStore.filter(a => a.status === 'in_house').length;
   const inStorageCount = articleStore.filter(a => a.status === 'in_storage').length;
   const totalCount     = articleStore.length;
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  const statusRank = { in_house: 0, in_storage: 1, shipped: 2 };
+  const statusRank = { in_house: 0, in_storage: 1, shipped: 2, retained: 2 };
 
   // A delivery that brought 2+ items shows as ONE row (its items sit underneath);
   // a single item stays a plain row. Receipts: js/receiving.js.
@@ -87,7 +157,8 @@ function renderShippingGlobal() {
   const statusBadge = a => {
     if (a.status === 'in_house')   return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;background:rgba(46,158,98,0.15);color:#2e9e62;border:1px solid rgba(46,158,98,0.3)">📦 In House</span>';
     if (a.status === 'in_storage') return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;background:rgba(232,162,52,0.15);color:#e8a234;border:1px solid rgba(232,162,52,0.3)">🗃 In Storage</span>';
-    // shipped — archived variant when old enough
+    if (a.status === 'retained' && !isArchived(a)) return '<span title="Closed out — NU Labs property, stays here" style="display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;background:rgba(124,108,200,0.15);color:#8a7fd0;border:1px solid rgba(124,108,200,0.3)">&#x1F3F7; Retained</span>';
+    // shipped / retained — archived variant when old enough
     if (isArchived(a))             return '<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border)">🗄 Archived</span>';
     return '<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border)">🚚 Shipped</span>';
   };
@@ -103,7 +174,7 @@ function renderShippingGlobal() {
     const style = `border-bottom:1px solid var(--border);${archived ? 'opacity:0.6;' : ''}${child ? 'background:var(--surface2);' : ''}`;
     return `<tr style="${style}" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background='${child ? 'var(--surface2)' : ''}'">
       <td style="padding:10px 14px">${statusBadge(a)}</td>
-      <td style="padding:10px 14px 10px ${child ? 36 : 14}px;font-size:13.5px;font-weight:500;color:var(--text)">${child ? '<span style="color:var(--muted);margin-right:6px">&#x21B3;</span>' : ''}${esc(a.desc)}${a.receiptId && !child ? clip('receipt', a.receiptId, '&#x1F4CE;', 'Delivery paperwork (bill of lading) — click to open the receipt', `openReceiptModal({receiptId:'${a.receiptId}'})`) : ''}${clip('test_article', a._id, '&#x1F5BC;', 'Files attached to this item')}</td>
+      <td style="padding:10px 14px 10px ${child ? 36 : 14}px;font-size:13.5px;font-weight:500;color:var(--text)">${child ? '<span style="color:var(--muted);margin-right:6px">&#x21B3;</span>' : ''}${esc(a.desc)}${artOwnerPill(a)}${a.receiptId && !child ? clip('receipt', a.receiptId, '&#x1F4CE;', 'Delivery paperwork (bill of lading) — click to open the receipt', `openReceiptModal({receiptId:'${a.receiptId}'})`) : ''}${clip('test_article', a._id, '&#x1F5BC;', 'Files attached to this item')}</td>
       ${child ? '<td></td><td></td><td></td><td></td>' : `
       <td style="padding:10px 14px;font-size:12px;">${proj ? `<span onclick="navToProject('${a.projId}')" style="color:var(--amber);cursor:pointer;font-weight:600;white-space:nowrap" title="Go to project">${proj.emoji} ${proj.name}</span>` : '—'}</td>
       <td style="${th}">${esc(a.clientName) || (proj ? '' : '—')}</td>
@@ -120,14 +191,17 @@ function renderShippingGlobal() {
   // items are listed too, unticked. Continue makes an outgoing packing list to the client.
   const canPl = typeof plFromArticle === 'function' && typeof can === 'function' && can('create_packing_lists');
   const shipBtn = u => {
-    const open = u.items.filter(i => i.status !== 'shipped');
+    const open = u.items.filter(artIsHere);
     if (!canPl || !open.length) return '';
-    return editBtn(`plFromArticle('${open[0]._id}','outgoing',null,[${open.map(i => `'${i._id}'`).join(',')}])`, '&#x1F69A; Ship&hellip;')
+    // NU Labs-owned items are listed but start unticked — they normally stay here.
+    const theirs = open.filter(i => i.owner !== 'nu_labs');
+    const tick = theirs.length ? theirs : [open[0]];
+    return editBtn(`plFromArticle('${tick[0]._id}','outgoing',null,[${tick.map(i => `'${i._id}'`).join(',')}])`, '&#x1F69A; Ship&hellip;')
       .replace('<button ', '<button title="Make an outgoing packing list for items from this delivery" ') + ' ';
   };
 
   // One delivery: shipment-level row with the bill of lading paperclip.
-  const isOpen = u => _shipOpen[u.rid] !== undefined ? _shipOpen[u.rid] : u.items.some(i => i.status !== 'shipped');
+  const isOpen = u => _shipOpen[u.rid] !== undefined ? _shipOpen[u.rid] : u.items.some(artIsHere);
   const deliveryRow = u => {
     const items = u.items, f = items[0];
     const projIds = [...new Set(items.map(i => i.projId).filter(Boolean))];
@@ -138,9 +212,10 @@ function renderShippingGlobal() {
     const chip = (n, label, bg, fg, bd) => n ? `<span style="display:inline-block;font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;margin:1px 4px 1px 0;background:${bg};color:${fg};border:1px solid ${bd}">${n} ${label}</span>` : '';
     const status = chip(cnt('in_house'), '📦 In House', 'rgba(46,158,98,0.15)', '#2e9e62', 'rgba(46,158,98,0.3)')
       + chip(cnt('in_storage'), '🗃 In Storage', 'rgba(232,162,52,0.15)', '#e8a234', 'rgba(232,162,52,0.3)')
-      + chip(cnt('shipped'), '🚚 Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)');
+      + chip(cnt('shipped'), '🚚 Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)')
+      + chip(cnt('retained'), '&#x1F3F7; Retained', 'rgba(124,108,200,0.15)', '#8a7fd0', 'rgba(124,108,200,0.3)');
     const shippedN = cnt('shipped');
-    const names = items.map(i => esc(i.desc)).join(' · ');
+    const names = items.map(i => esc(i.desc) + (i.owner === 'nu_labs' ? ' (ours)' : '')).join(' · ');
     return `<tr style="border-bottom:1px solid var(--border);${items.every(isArchived) ? 'opacity:0.6;' : ''}cursor:pointer" onclick="openReceiptModal({receiptId:'${u.rid}'})"
         onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
       <td style="padding:10px 14px;box-shadow:inset 3px 0 0 var(--amber-dim)">${status}</td>
@@ -213,7 +288,7 @@ function renderShippingGlobal() {
 let _shipOpen = {};
 function _shipToggle(rid) {
   const row = articleStore.filter(a => a.receiptId === rid);
-  const cur = _shipOpen[rid] !== undefined ? _shipOpen[rid] : row.some(i => i.status !== 'shipped');
+  const cur = _shipOpen[rid] !== undefined ? _shipOpen[rid] : row.some(artIsHere);
   _shipOpen[rid] = !cur;
   renderShippingGlobal();
 }
@@ -247,7 +322,7 @@ function renderShippingProjTab(projId) {
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const fmt = d => d ? new Date(d+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—';
 
-  const statusRank = { in_house: 0, in_storage: 1, shipped: 2 };
+  const statusRank = { in_house: 0, in_storage: 1, shipped: 2, retained: 2 };
   const articles = articleStore.filter(a => a.projId === projId)
     .sort((a,b) => {
       const ra = statusRank[a.status] ?? 3, rb = statusRank[b.status] ?? 3;
@@ -273,8 +348,9 @@ function renderShippingProjTab(projId) {
     const chip = (n, label, bg, fg, bd) => n ? `<span style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:${bg};color:${fg};border:1px solid ${bd};white-space:nowrap">${n} ${label}</span>` : '';
     const chips = chip(cnt('in_house'), 'In House', 'rgba(46,158,98,0.15)', '#2e9e62', 'rgba(46,158,98,0.3)')
       + chip(cnt('in_storage'), 'In Storage', 'rgba(232,162,52,0.15)', '#e8a234', 'rgba(232,162,52,0.3)')
-      + chip(cnt('shipped'), 'Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)');
-    const allShipped = items.every(i => i.status === 'shipped');
+      + chip(cnt('shipped'), 'Shipped', 'var(--surface2)', 'var(--muted)', 'var(--border)')
+      + chip(cnt('retained'), 'Retained', 'rgba(124,108,200,0.15)', '#8a7fd0', 'rgba(124,108,200,0.3)');
+    const allShipped = !items.some(artIsHere);
     const border = allShipped ? 'var(--border)' : items.some(i => i.status === 'in_house') ? 'rgba(46,158,98,0.4)' : 'rgba(232,162,52,0.4)';
     return `<div style="background:var(--surface);border:1px solid ${border};border-radius:10px;padding:16px 20px;margin-bottom:10px;display:flex;align-items:center;gap:16px;cursor:pointer;transition:all .15s"
       onclick="openReceiptModal({receiptId:'${u.rid}'})"
@@ -282,7 +358,7 @@ function renderShippingProjTab(projId) {
       <div style="font-size:24px;flex-shrink:0">${allShipped ? '🚚' : '📦'}</div>
       <div style="flex:1;min-width:0">
         <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px">Delivery &middot; ${items.length} items</div>
-        <div style="font-size:12px;color:var(--muted);margin-bottom:4px">${items.map(i => esc(i.desc)).join(' &middot; ')}</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px">${items.map(i => esc(i.desc) + (i.owner === 'nu_labs' ? ' (ours)' : '')).join(' &middot; ')}</div>
         <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted)">
           <span>📥 Received ${fmt(f.receivedDate)}${f.receivedBy ? ' by '+esc(f.receivedBy) : ''}${f.receivedCarrier ? ' via '+esc(f.receivedCarrier) : ''}</span>
           ${f.receivedNotes ? `<span>📝 ${esc(f.receivedNotes)}</span>` : ''}
@@ -299,23 +375,26 @@ function renderShippingProjTab(projId) {
         if (u.items) return deliveryCard(u);
         const a = u.a;
         const status = a.status || 'in_house';
-        const icon        = status === 'in_house' ? '📦' : status === 'in_storage' ? '🗃' : '🚚';
+        const icon        = status === 'in_house' ? '📦' : status === 'in_storage' ? '🗃' : status === 'retained' ? '🏷' : '🚚';
         const borderColor = status === 'in_house' ? 'rgba(46,158,98,0.4)' : status === 'in_storage' ? 'rgba(232,162,52,0.4)' : 'var(--border)';
         const badge = status === 'in_house'
           ? '<span style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:rgba(46,158,98,0.15);color:#2e9e62;border:1px solid rgba(46,158,98,0.3);flex-shrink:0">In House</span>'
           : status === 'in_storage'
             ? '<span style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:rgba(232,162,52,0.15);color:#e8a234;border:1px solid rgba(232,162,52,0.3);flex-shrink:0">In Storage</span>'
-            : '<span style="font-size:10px;font-weight:600;padding:3px 10px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border);flex-shrink:0">Shipped</span>';
+            : status === 'retained'
+              ? '<span title="Closed out — NU Labs property, stays here" style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:rgba(124,108,200,0.15);color:#8a7fd0;border:1px solid rgba(124,108,200,0.3);flex-shrink:0">Retained</span>'
+              : '<span style="font-size:10px;font-weight:600;padding:3px 10px;border-radius:10px;background:var(--surface2);color:var(--muted);border:1px solid var(--border);flex-shrink:0">Shipped</span>';
         return `<div style="background:var(--surface);border:1px solid ${borderColor};border-radius:10px;padding:16px 20px;margin-bottom:10px;display:flex;align-items:center;gap:16px;cursor:pointer;transition:all .15s"
           onclick="openArticleModal('${a._id}','${projId}')"
           onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background='var(--surface)'">
           <div style="font-size:24px;flex-shrink:0">${icon}</div>
           <div style="flex:1;min-width:0">
-            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px">${a.desc}</div>
+            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:4px">${a.desc}${artOwnerPill(a)}</div>
             <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted)">
               <span>📥 Received ${fmt(a.receivedDate)}${a.receivedBy ? ' by '+a.receivedBy : ''}${a.receivedCarrier ? ' via '+a.receivedCarrier : ''}</span>
               ${a.receivedNotes ? `<span>📝 ${a.receivedNotes}</span>` : ''}
               ${a.shippedDate ? `<span>📤 Shipped ${fmt(a.shippedDate)}${a.carrier ? ' via '+a.carrier : ''}</span>` : ''}
+              ${a.status === 'retained' ? `<span>🏷 Retained ${fmt(a.retainedDate)}${a.retainedBy ? ' by '+esc(a.retainedBy) : ''}${a.retainedNote ? ' — '+esc(a.retainedNote) : ''}</span>` : ''}
               ${a.notes ? `<span>📝 ${a.notes}</span>` : ''}
               ${a.receiptId ? `<span onclick="event.stopPropagation();openReceiptModal({receiptId:'${a.receiptId}'})" style="color:var(--amber);cursor:pointer;font-weight:600" title="Bill of lading and other paperwork for the whole delivery">&#x1F4CE; Delivery paperwork${articleStore.filter(x => x.receiptId === a.receiptId).length > 1 ? ' (' + articleStore.filter(x => x.receiptId === a.receiptId).length + ' items)' : ''}</span>` : ''}
             </div>
@@ -354,7 +433,7 @@ function openArticleModal(articleId, projId) {
   document.getElementById('articleDeleteBtn').style.display = a ? 'inline-flex' : 'none';
   // Packing List: for saved articles that haven't shipped yet (packing.js).
   const packBtn = document.getElementById('articlePackBtn');
-  const canPl = !!(a && a.status !== 'shipped' && typeof plFromArticle === 'function' && typeof can === 'function' && can('create_packing_lists'));
+  const canPl = !!(a && artIsHere(a) && typeof plFromArticle === 'function' && typeof can === 'function' && can('create_packing_lists'));
   if (packBtn) packBtn.style.display = canPl ? 'inline-flex' : 'none';
   // Incoming list: document a drop-off that came without paperwork (packing.js).
   const inBtn = document.getElementById('articleIncomingBtn');
@@ -409,6 +488,17 @@ function openArticleModal(articleId, projId) {
   // Status dropdown — defaults to 'in_house' for new records.
   const statusEl = document.getElementById('articleStatus');
   if (statusEl) statusEl.value = a ? (a.status || 'in_house') : 'in_house';
+  // Owner + close-out (Dec 14, 2026).
+  const ownerEl = document.getElementById('articleOwnerNu');
+  if (ownerEl) ownerEl.checked = !!(a && a.owner === 'nu_labs');
+  const coBtn = document.getElementById('articleCloseOutBtn');
+  if (coBtn) coBtn.style.display = a && artIsHere(a) ? 'inline-flex' : 'none';
+  const retInfo = document.getElementById('articleRetainedInfo');
+  if (retInfo) {
+    const on = !!(a && a.status === 'retained');
+    retInfo.style.display = on ? 'block' : 'none';
+    retInfo.textContent = on ? `🏷 Closed out ${a.retainedDate || ''}${a.retainedBy ? ' by ' + a.retainedBy : ''}${a.retainedNote ? ' — ' + a.retainedNote : ''}. Set Status back to In House to reopen.` : '';
+  }
 
   // Project picker — show when no project context (global panel) or editing
   const projField = document.getElementById('articleProjField');
@@ -547,7 +637,18 @@ async function saveArticle() {
     carrier:          outCarrier,
     notes:            document.getElementById('articleNotes').value.trim() || null,
     status:           status,
+    owner:            (status === 'retained' || document.getElementById('articleOwnerNu')?.checked) ? 'nu_labs' : 'client',
   };
+  // Retained stamps: kept from an earlier close-out, set now if picked from Status, cleared when reopened.
+  if (status === 'retained') {
+    const was = oldArticle && oldArticle.status === 'retained';
+    payload.retained_date = was && oldArticle.retainedDate ? oldArticle.retainedDate : artLocalToday();
+    payload.retained_by   = was ? (oldArticle.retainedBy || null) : artMe();
+    payload.retained_note = was ? (oldArticle.retainedNote || null) : null;
+  } else {
+    payload.retained_date = null; payload.retained_by = null; payload.retained_note = null;
+  }
+  const justShipped = oldArticle && status === 'shipped' && oldArticle.status !== 'shipped' ? oldArticle._id : null;
 
   if (onReceipt) {
     Object.assign(payload, {
@@ -579,6 +680,10 @@ async function saveArticle() {
     if (!onReceipt && oldArticle && !oldArticle.projId && payload.project_id && typeof plFillJobForArticles === 'function') {
       plFillJobForArticles([_editingArticleId], payload.project_id);
     }
+    if (status === 'retained' && oldArticle && oldArticle.status !== 'retained') {
+      const projLabel = projects.find(p => p.id === resolvedProjId)?.name || desc;
+      logActivity('shipping', _editingArticleId, projLabel, `🏷 Retained (NU Labs property): ${desc}`);
+    }
     toast('Article updated');
   } else {
     if (sb) {
@@ -603,6 +708,8 @@ async function saveArticle() {
   if (document.getElementById('panel-shipping')?.classList.contains('active')) renderShippingGlobal();
   if (document.getElementById('sub-shipping')?.classList.contains('active') && activeProjId) renderShippingProjTab(activeProjId);
   if (activeProjId) renderInfoSheet(activeProjId);
+  // Last customer item on the job just shipped → offer to close out our own items still here.
+  if (justShipped && await artOfferRetain([justShipped])) artRefreshViews(activeProjId);
   // No paperwork came with it → start the incoming packing list now, carrying the receipt details over.
   if (wantIncomingPl && newArticleId && typeof plFromArticle === 'function') {
     plFromArticle(newArticleId, 'incoming', { date: payload.received_date, via: payload.received_carrier });

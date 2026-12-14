@@ -67,8 +67,8 @@ async function openReceiptModal(opts) {
     legacyId: opts.articleId || null,
     lockedProjId: !editing && opts.projId ? opts.projId : null,
     origProjId: hdr.project_id || null,
-    lines: lines.length ? lines.map(a => ({ id: a._id, desc: a.desc, status: a.status || 'in_house' }))
-                        : [{ id: null, desc: '', status: 'in_house' }],
+    lines: lines.length ? lines.map(a => ({ id: a._id, desc: a.desc, status: a.status || 'in_house', owner: a.owner || 'client' }))
+                        : [{ id: null, desc: '', status: 'in_house', owner: 'client' }],
     pending: [],     // files picked before the receipt exists; uploaded to the receipt on Save
   };
   if (typeof closeArticleModal === 'function') closeArticleModal();
@@ -81,7 +81,7 @@ function rcEnsureModal() {
   m = document.createElement('div');
   m.className = 'modal-backdrop'; m.id = 'rcModal';
   m.onclick = e => { if (e.target === m) closeReceiptModal(); };
-  m.innerHTML = `<div class="modal" style="width:560px">
+  m.innerHTML = `<div class="modal" style="width:620px">
     <div class="modal-header"><div class="modal-title" id="rcTitle">Receive Test Articles</div>
       <button class="modal-close" onclick="closeReceiptModal()">&#x2715;</button></div>
     <div class="modal-body" id="rcBody"></div>
@@ -130,7 +130,7 @@ function rcRender(h, editing) {
     <div class="field">${label('Notes')}<input class="f-input" id="rcNotes" type="text" placeholder="Optional inbound notes…" autocomplete="off" value="${rcEsc(h.received_notes || '')}" /></div>
 
     <div class="modal-div" style="margin:16px 0"></div>
-    <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:10px">Items <span style="font-weight:400;letter-spacing:0;text-transform:none">· one line per piece, so each can ship back on its own</span></div>
+    <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:10px">Items <span style="font-weight:400;letter-spacing:0;text-transform:none">· one line per piece, so each can ship back on its own · tick <strong>Ours</strong> for NU Labs property (our stand, fixtures)</span></div>
     <div id="rcLines"></div>
     <button class="btn btn-ghost" style="margin-top:6px;border:1.5px dashed var(--border)" onclick="rcAddLine()">+ Add item</button>
 
@@ -159,17 +159,21 @@ function rcRenderLines() {
   if (!el) return;
   const stored = id => articleStore.find(a => a._id === id);
   el.innerHTML = _rc.lines.map((l, i) => {
-    const shipped = l.id && stored(l.id)?.status === 'shipped';
+    const st = l.id ? stored(l.id) : null;
+    const shipped = !!(st && !artIsHere(st));   // shipped or retained — closed
     return `<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
       <span style="width:18px;text-align:right;font-size:11px;color:var(--muted)">${i + 1}</span>
       <input class="f-input rc-desc" type="text" placeholder="e.g. Valve Assembly, Unit ${i + 1}" autocomplete="off" style="flex:1"
         value="${rcEsc(l.desc)}" oninput="_rc.lines[${i}].desc=this.value" />
       ${shipped
-        ? '<span style="width:130px;font-size:12px;color:var(--muted)">&#x1F69A; Shipped</span>'
+        ? `<span style="width:130px;font-size:12px;color:var(--muted)">${st.status === 'retained' ? '&#x1F3F7; Retained' : '&#x1F69A; Shipped'}</span>`
         : `<select class="f-input" style="width:130px;cursor:pointer" onchange="_rc.lines[${i}].status=this.value">
             <option value="in_house" ${l.status === 'in_house' ? 'selected' : ''}>&#x1F4E6; In House</option>
             <option value="in_storage" ${l.status === 'in_storage' ? 'selected' : ''}>&#x1F5C3; In Storage</option>
           </select>`}
+      <label title="NU Labs property — ours, travels with the job but stays here (e.g. our test stand)" style="display:flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);white-space:nowrap;cursor:pointer">
+        <input type="checkbox" style="accent-color:var(--amber);cursor:pointer" ${l.owner === 'nu_labs' ? 'checked' : ''} ${shipped ? 'disabled' : ''}
+          onchange="_rc.lines[${i}].owner=this.checked?'nu_labs':'client'" />Ours</label>
       ${l.id
         ? `<button class="client-action-btn" title="Open this item (outbound, attachments, packing lists)" onclick="rcOpenItem('${l.id}')">&#x270E;</button>`
         : `<button class="client-action-btn" title="Remove line" onclick="rcRemoveLine(${i})" ${_rc.lines.length < 2 ? 'disabled' : ''}>&#x2715;</button>`}
@@ -177,7 +181,7 @@ function rcRenderLines() {
   }).join('');
 }
 function rcAddLine() {
-  _rc.lines.push({ id: null, desc: '', status: 'in_house' });
+  _rc.lines.push({ id: null, desc: '', status: 'in_house', owner: 'client' });
   rcRenderLines();
   const all = document.querySelectorAll('#rcLines .rc-desc'); all[all.length - 1]?.focus();
 }
@@ -298,7 +302,7 @@ async function saveReceipt() {
     for (const l of existing) {
       const a = articleStore.find(x => x._id === l.id);
       const upd = { ...down, description: l.desc };
-      if (a && a.status !== 'shipped') upd.status = l.status;
+      if (a && artIsHere(a)) { upd.status = l.status; upd.owner = l.owner === 'nu_labs' ? 'nu_labs' : 'client'; }
       const { error } = await sb.from('test_articles').update(upd).eq('id', l.id);
       if (error) throw error;
       const i = articleStore.findIndex(x => x._id === l.id);
@@ -306,7 +310,7 @@ async function saveReceipt() {
         const o = articleStore[i];
         articleStore[i] = { ...o, projId: down.project_id, receiptId, clientId: down.client_id, clientName: down.client_name || '',
           receivedDate: down.received_date || '', receivedBy: down.received_by || '', receivedCarrier: down.received_carrier || '',
-          receivedNotes: down.received_notes || '', desc: l.desc, status: upd.status || o.status };
+          receivedNotes: down.received_notes || '', desc: l.desc, status: upd.status || o.status, owner: upd.owner || o.owner };
       }
     }
 
@@ -314,7 +318,7 @@ async function saveReceipt() {
     const fresh = keep.filter(l => !l.id);
     let newIds = [];
     if (fresh.length) {
-      const rows = fresh.map(l => ({ ...down, description: l.desc, status: l.status, shipped_date: null, carrier: null, notes: null }));
+      const rows = fresh.map(l => ({ ...down, description: l.desc, status: l.status, owner: l.owner === 'nu_labs' ? 'nu_labs' : 'client', shipped_date: null, carrier: null, notes: null }));
       const { data, error } = await sb.from('test_articles').insert(rows).select();
       if (error) throw error;
       const projLabel = rcProj(projId)?.name || down.client_name || 'Receipt';

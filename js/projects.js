@@ -490,7 +490,7 @@ function renderProjectsTable() {
     }
     else if (projSortCol === 'inHouse') {
       const hasInHouse = (p) => (typeof articleStore !== 'undefined' && Array.isArray(articleStore))
-        ? articleStore.some(x => x.projId === p.id && x.receivedDate && !x.shippedDate)
+        ? articleStore.some(x => x.projId === p.id && x.receivedDate && (typeof artIsHere === 'function' ? artIsHere(x) : !x.shippedDate))
         : false;
       // true sorts above false in asc; below in desc
       return (projSortDir==='asc'?1:-1) * ((hasInHouse(b) ? 1 : 0) - (hasInHouse(a) ? 1 : 0));
@@ -659,7 +659,7 @@ function renderProjectsTable() {
     } else if (c.key === 'inHouse') {
       // Derived: any article for this project that was received and not yet shipped
       const hasInHouse = (typeof articleStore !== 'undefined' && Array.isArray(articleStore))
-        ? articleStore.some(a => a.projId === p.id && a.receivedDate && !a.shippedDate)
+        ? articleStore.some(a => a.projId === p.id && a.receivedDate && (typeof artIsHere === 'function' ? artIsHere(a) : !a.shippedDate))
         : false;
       rawValue = hasInHouse;
       val = hasInHouse
