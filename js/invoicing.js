@@ -105,9 +105,13 @@ async function invCreateForJob(projId) {
   const held = tasks.filter(t => t.poNumber && needPoRe.test(t.poNumber));
   tasks = tasks.filter(t => !held.includes(t));
   if (held.length) toast(`⚠ ${held.length} task${held.length !== 1 ? 's' : ''} held — task PO says Need Updated PO`);
-  if (!tasks.length) { toast('⚠ Nothing to invoice on this job'); return; }
+  if (!tasks.length) {
+    if (held.length) invBlocked(projId, 'Waiting on a PO', `The task${held.length !== 1 ? 's' : ''} you picked say${held.length !== 1 ? '' : 's'} "Need Updated PO". Enter the real PO on the task, then create the invoice.`);
+    else toast('⚠ Nothing to invoice on this job');
+    return;
+  }
   if (jobPo && needPoRe.test(jobPo) && !tasks.some(t => t.poNumber)) {
-    toast('⚠ The job PO says Need Updated PO — fix the PO first'); return;
+    invBlocked(projId, 'The job PO needs fixing', `The PO on this job reads "${jobPo}". Change it to just the PO number on Project Info, then create the invoice. If only some tasks are waiting on a new PO, mark it on those tasks instead.`); return;
   }
 
   const poOf = t => ((t.poNumber && !needPoRe.test(t.poNumber)) ? t.poNumber.trim() : jobPo);
@@ -116,20 +120,27 @@ async function invCreateForJob(projId) {
   noCharge.filter(t => !(t.poNumber && needPoRe.test(t.poNumber))).forEach(t => { if (byPo[poOf(t)]) byPo[poOf(t)].push(t); });
 
   const client = (info.clientId && clientStore.find(c => c.id === info.clientId)) || null;
-  if (!client) { toast('⚠ This job has no client — pick one on Project Info first'); return; }
+  if (!client) { invBlocked(projId, 'No client on this job', 'Pick the client on Project Info, then create the invoice.'); return; }
   await invAccountsFor(Object.values(byPo).flat().map(t => t.salesCat));
+
+  // No Charge tasks finished on or before the last billing were already shown then
+  // (Peachtree invoices aren't linked to tasks), so they start left off. Linda can add them back.
+  const lastBilled = taskStore.filter(t => t.proj === projId && t.status === 'billed' && t.billedDate).map(t => String(t.billedDate).slice(0, 10)).sort().pop() || '';
+  const shownBefore = t => t.revenueType === 'nocharge' && !!t.completedDate && !!lastBilled && String(t.completedDate).slice(0, 10) <= lastBilled;
 
   const drafts = Object.keys(byPo).sort().map(po => {
     const ts = byPo[po].slice().sort((a, b) => (a.taskNum || 0) - (b.taskNum || 0));
     return {
       projId, jobNo: proj.name || '', clientId: client.id, po,
       terms: client.terms || 'Net 30',
-      lines: ts.map(t => ({
-        taskId: t._id, description: t.name || '', noCharge: t.revenueType === 'nocharge',
+      lastBilled,
+      off: ts.filter(shownBefore).map(line), lines: ts.filter(t => !shownBefore(t)).map(line),
+    };
+    function line(t) { return {
+        order: ts.indexOf(t), taskId: t._id, description: t.name || '', noCharge: t.revenueType === 'nocharge',
         amount: t.revenueType === 'nocharge' ? 0 : (t.fixedPrice || 0),
         accountCode: invAcctCache[t.salesCat] || null, lineType: 'task',
-      })),
-    };
+      }; }
   });
   invOpenReview(drafts);
 }
@@ -154,6 +165,50 @@ function invPrepDraft(d) {
   d.subject = invFill(d.po ? invSettings.subject_with_po : invSettings.subject_no_po, vals);
   d.body = invSettings.body + '\n\n' + invSettings.signature;
   d._prepped = true;
+}
+
+// Under the customer name on the invoice: the address it is emailed to, not the
+// mailing address (Linda, Dec 15). Portal / WAWF invoices show the name only.
+function invBillTo(d) { return d.method === 'email' ? invEmails(d.to) : []; }
+
+// Take a No Charge line off this invoice, or put it back
+function invNcOff(taskId) {
+  const d = invDrafts[invIdx], i = d.lines.findIndex(l => l.taskId === taskId && l.noCharge);
+  if (i >= 0) { d.off.push(d.lines.splice(i, 1)[0]); d.off.sort((a, b) => a.order - b.order); invRender(); }
+}
+function invNcOn(taskId) {
+  const d = invDrafts[invIdx];
+  const add = d.off.filter(l => !taskId || l.taskId === taskId);
+  d.off = d.off.filter(l => !add.includes(l));
+  d.lines = d.lines.concat(add).sort((a, b) => a.order - b.order);
+  invRender();
+}
+function invNcHtml(d) {
+  if (!d.off || !d.off.length) return '';
+  const link = 'background:none;border:none;padding:0;color:var(--blue);font-size:12px;cursor:pointer;font-family:inherit';
+  const old = !!d.lastBilled;
+  return `<details ${d.offOpen ? 'open' : ''} ontoggle="invDrafts[invIdx].offOpen=this.open" style="font-size:12.5px;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px 12px">
+    <summary style="cursor:pointer">${d.off.length} No Charge task${d.off.length !== 1 ? 's' : ''} left off this invoice${old ? ` <span style="color:var(--muted)">(this job was last billed ${invLongDate(d.lastBilled)})</span>` : ''}</summary>
+    ${d.off.map(l => `<div style="display:flex;gap:10px;padding:6px 0 0"><span style="flex:1">${invEsc(l.description)}</span><button style="${link}" onclick="invNcOn('${l.taskId}')">Add</button></div>`).join('')}
+    ${d.off.length > 1 ? `<div style="text-align:right;padding-top:8px"><button style="${link}" onclick="invNcOn()">Add all</button></div>` : ''}
+  </details>`;
+}
+
+// Why an invoice can't be made. Stays up until closed, with a link to the job.
+function invBlocked(projId, title, msg) {
+  let m = document.getElementById('invBlockedModal');
+  if (!m) {
+    m = document.createElement('div');
+    m.className = 'modal-backdrop'; m.id = 'invBlockedModal';
+    m.onclick = e => { if (e.target === m) m.classList.remove('open'); };
+    document.body.appendChild(m);
+  }
+  m.innerHTML = `<div class="modal" style="width:460px">
+    <div class="modal-header"><div class="modal-title">${invEsc(title)}</div><button class="modal-close" aria-label="Close" onclick="document.getElementById('invBlockedModal').classList.remove('open')">&#x2715;</button></div>
+    <div class="modal-body" style="font-size:13.5px;line-height:1.55;color:var(--text)">${invEsc(msg)}</div>
+    <div class="modal-footer"><button class="btn btn-ghost" onclick="document.getElementById('invBlockedModal').classList.remove('open')">Close</button>
+      <button class="btn btn-primary" onclick="document.getElementById('invBlockedModal').classList.remove('open');selectProjectById('${projId}')">Open the job</button></div></div>`;
+  m.classList.add('open');
 }
 
 function invTotal(d) { return d.lines.reduce((s, l) => s + (Number(l.amount) || 0), 0); }
@@ -187,7 +242,6 @@ function invRender() {
   const due = invDueFor(d.terms);
   const lb = 'font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);font-weight:600';
   const fld = 'width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:7px 9px;font-size:13px;color:var(--text);outline:none';
-  const addr = [client.address, [client.city, client.state].filter(Boolean).join(', ') + (client.zip ? ' ' + client.zip : '')].filter(x => x && x.trim());
   const isMail = d.method === 'email';
 
   box.innerHTML = `
@@ -205,7 +259,7 @@ function invRender() {
         <div>
           <div style="${lb}">Bill To</div>
           <div style="font-weight:600;margin-top:6px;color:var(--text)">${invEsc(client.name || '')}</div>
-          <div style="font-size:12.5px;color:var(--muted);line-height:1.5">${addr.map(invEsc).join('<br>') || '<span style="color:var(--amber)">No address on the client card</span>'}</div>
+          <div id="invBillTo" style="font-size:12.5px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere">${invBillTo(d).map(invEsc).join('<br>')}</div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px">
           <div><div style="${lb}">Invoice #</div><div style="font-size:13px;color:var(--muted);margin-top:6px">Assigned at Send</div></div>
@@ -224,9 +278,10 @@ function invRender() {
         <tbody>${d.lines.map(l => `
           <tr${l.noCharge ? ' style="background:rgba(46,125,82,0.08)"' : ''}>
             <td style="padding:9px 10px;border-bottom:1px solid var(--border);color:var(--text)">${invEsc(l.description)}${l.noCharge ? ' <span style="font-size:10.5px;font-weight:700;color:#2e9d62;margin-left:6px">NO CHARGE</span>' : ''}${l.accountCode ? '' : ' <span style="font-size:10.5px;color:var(--amber);margin-left:6px" title="No Xero account for this task\'s sales category">no account</span>'}</td>
-            <td style="padding:9px 10px;border-bottom:1px solid var(--border);text-align:right;font-family:'JetBrains Mono',monospace;color:var(--text)">${invNum(l.amount)}</td>
+            <td style="padding:9px 10px;border-bottom:1px solid var(--border);text-align:right;font-family:'JetBrains Mono',monospace;color:var(--text)">${invNum(l.amount)}${l.noCharge ? ` <button title="Leave off this invoice" aria-label="Leave off this invoice" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:13px;padding:0 0 0 8px" onclick="invNcOff('${l.taskId}')">&#x2715;</button>` : ''}</td>
           </tr>`).join('')}</tbody>
       </table>
+      ${invNcHtml(d)}
       <div style="font-size:11.5px;color:var(--muted)">Task names and prices are fixed — fix the task to change a line.</div>
       <div style="align-self:flex-end;width:280px;display:flex;justify-content:space-between;border-top:2px solid var(--text);padding-top:8px;font-weight:700;font-size:16px;color:var(--text)"><span>Total</span><span style="font-family:'JetBrains Mono',monospace">${invMoney(total)}</span></div>
     </div>
@@ -242,7 +297,7 @@ function invRender() {
       <div><div style="${lb}">From</div><div style="font-size:12.5px;margin-top:4px;color:var(--text)">${invEsc(invSettings.from_name)} &lt;${invEsc(invSettings.from_email)}&gt;</div>
         <div style="font-size:11px;color:var(--muted)">Replies go to ${invEsc(invSettings.reply_to)}${invSettings.bcc ? ' · BCC ' + invEsc(invSettings.bcc) : ''}</div></div>
       <div><div style="${lb}">To (client AP email)</div>
-        <input id="invTo" style="${fld};margin-top:4px" value="${invEsc(d.to)}" placeholder="ap@company.com; second@company.com" oninput="invDrafts[invIdx].to=this.value">
+        <input id="invTo" style="${fld};margin-top:4px" value="${invEsc(d.to)}" placeholder="ap@company.com; second@company.com" oninput="invDrafts[invIdx].to=this.value;document.getElementById('invBillTo').innerHTML=invBillTo(invDrafts[invIdx]).map(invEsc).join('<br>')">
         <div style="font-size:11px;color:var(--muted);margin-top:3px">${(client.accountingEmail || '').trim() && !d.portalNote ? 'From the client card.' : 'Blank on the client card — what you type here is saved to the client.'}</div></div>
       <div><div style="${lb}">Subject</div><input style="${fld};margin-top:4px" value="${invEsc(d.subject)}" oninput="invDrafts[invIdx].subject=this.value"></div>
       <div><div style="${lb}">Message</div><textarea rows="7" style="${fld};margin-top:4px;resize:vertical;line-height:1.45" oninput="invDrafts[invIdx].body=this.value">${invEsc(d.body)}</textarea></div>
@@ -347,7 +402,7 @@ async function invBuildPdf(d, invNo, opts) {
   const nameLines = doc.splitTextToSize(client.name || '', 260);
   doc.text(nameLines, L, y + 16);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(85, 85, 95);
-  const addr = [client.address, [client.city, client.state].filter(Boolean).join(', ') + (client.zip ? ' ' + client.zip : '')].filter(x => x && x.trim());
+  const addr = invBillTo(d).flatMap(s => doc.splitTextToSize(s, 260));
   addr.forEach((s, i) => doc.text(s, L, y + 16 + nameLines.length * 14 + i * 12));
 
   const bx = R - 200, bw = 200, bh = 64;
