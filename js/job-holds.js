@@ -5,10 +5,11 @@
 //                            says so holds just that task, and lights the button.
 //   Bill When Complete       can't bill until every task is done.
 //   Hold Reports Until Paid  nothing goes to the customer until it is paid for. Finish
-//                            it, invoice it (C.O.D.), get paid, send it. A procedure is
-//                            billed when it is done; testing and the report go together
-//                            when the report is done. On by itself for C.O.D. customers
-//                            (clients.terms).
+//                            it, invoice it (C.O.D.), get paid, send it. Procedures,
+//                            testing and reports are each billed as they are done, the
+//                            way Linda does it. The report goes out when everything on
+//                            the job is paid. On by itself for C.O.D. customers
+//                            (clients.terms). It never stops billing.
 //
 // SQL: 2026-12-15k_job_holds.sql. Used by the job header (project-detail.js), the
 // Tasks tab (tasks.js), the Billing Queue (reports.js) and Create Invoice.
@@ -66,19 +67,18 @@ function jhState(projId) {
 // { ready:[tasks], held:[{t, why}], open:[tasks not done], why:'' } — why = nothing can be billed, and the reason
 function jhBill(projId, complete) {
   const info = projectInfo[projId] || {};
-  const hold = jhHold(projId), whole = !!info.billWhenComplete;
+  const whole = !!info.billWhenComplete;
   const ownPo = t => t.poNumber && !JH_NEED_PO.test(t.poNumber);
   if (info.needUpdatedPo || (JH_NEED_PO.test(info.po || '') && !complete.some(ownPo)))
     return { ready: [], held: complete.map(t => ({ t, why: '' })), open: [], why: 'Need Updated PO' };
-  const open = (hold || whole) ? jhTasks(projId).filter(t => !jhIsDone(t) && t.revenueType !== 'nocharge') : [];
+  const open = whole ? jhTasks(projId).filter(t => !jhIsDone(t) && t.revenueType !== 'nocharge') : [];
   const ready = [], held = [];
   complete.forEach(t => {
     if (t.poNumber && JH_NEED_PO.test(t.poNumber)) held.push({ t, why: 'Need Updated PO' });
-    // A procedure is a deliverable of its own: finished, billed, paid, sent. Testing and reports go together at the end
-    else if (open.length && !(hold && !whole && (t.salesCat === '42' || t.salesCat === '44'))) held.push({ t, why: 'Waiting for the rest of the job' });
+    else if (open.length) held.push({ t, why: 'Waiting for the rest of the job' });
     else ready.push(t);
   });
-  const why = ready.length ? '' : open.length ? (hold ? 'Hold Reports Until Paid' : 'Bill When Complete') : 'Need Updated PO';
+  const why = ready.length ? '' : open.length ? 'Bill When Complete' : 'Need Updated PO';
   return { ready, held, open, why };
 }
 

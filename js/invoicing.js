@@ -308,7 +308,7 @@ function invRender() {
         <button class="btn btn-ghost" style="font-size:12px" onclick="invPreviewPdf()">&#x1F4C4; Preview PDF</button>
         <button class="btn btn-ghost" style="font-size:12px" onclick="invSendTest()" title="Emails the PDF to you only — no number used, nothing saved">&#x2709; Send test to me</button>
       </div>
-      ${d.cod ? '<div style="font-size:12.5px;line-height:1.5;color:var(--text);border:1px solid var(--amber);border-radius:8px;padding:9px 11px">The procedure or report on this invoice stays on hold until it is paid. Don\'t attach it or send it yet.</div>' : ''}
+      ${d.cod ? '<div style="font-size:12.5px;line-height:1.5;color:var(--text);border:1px solid var(--amber);border-radius:8px;padding:9px 11px">C.O.D. job: procedures and reports stay on hold until they are paid for. Don\'t attach or send them yet.</div>' : ''}
       <button id="invSendBtn" class="btn" style="background:#c084fc;color:#fff;font-size:14px;font-weight:700;padding:11px" onclick="invSend()">${isMail ? 'Send Invoice' : 'Mark as Sent'}${invIdx + 1 < n ? ' &amp; Next →' : ''}</button>
       <div style="font-size:11px;color:var(--muted);line-height:1.5">On Send: the invoice gets its INV- number, the tasks turn Billed and the invoice locks. December: also enter it in Peachtree under the same number. Xero sync starts ${invLongDate(invSettings.xero_push_from)}.</div>
     </div>
