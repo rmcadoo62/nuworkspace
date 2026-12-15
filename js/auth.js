@@ -1310,6 +1310,10 @@ function applyPermissions() {
   const navLoa = document.getElementById('navLoa');
   if (navLoa) navLoa.style.display = can('view_loa') ? 'flex' : 'none';
 
+  // Receivables — view_receivables looks, record_payments receives money
+  const navRecv = document.getElementById('navReceivables');
+  if (navRecv) navRecv.style.display = (can('view_receivables') || can('record_payments')) ? 'flex' : 'none';
+
   // Vendors — gated by the view_vendors capability
   const navVendors = document.getElementById('navVendors');
   if (navVendors) navVendors.style.display = can('view_vendors') ? 'flex' : 'none';

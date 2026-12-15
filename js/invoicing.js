@@ -696,15 +696,18 @@ async function invFillXeroTags() {
   const tags = [...document.querySelectorAll('.ws-xero-tag[data-inv]')];
   if (!tags.length || !sb) return;
   const ids = [...new Set(tags.map(t => t.dataset.inv))];
-  const { data } = await sb.from('invoices').select('id, invoice_date, xero_invoice_id, xero_status, xero_push_error').in('id', ids);
+  const { data } = await sb.from('invoices').select('id, invoice_date, xero_invoice_id, xero_status, xero_push_error, paid_at, total, amount_due').in('id', ids);
   const pushFrom = (invSettings && invSettings.xero_push_from) || '2027-01-01';
   const pill = (txt, col, title) => `<span title="${invEsc(title || '')}" style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;border:1px solid ${col};color:${col}">${txt}</span>`;
   (data || []).forEach(r => {
-    const html = r.xero_invoice_id
+    // Paid in Receivables (Dec 15)
+    const paid = r.paid_at ? pill('PAID ' + r.paid_at.slice(5, 7) + '/' + r.paid_at.slice(8, 10) + '/' + r.paid_at.slice(2, 4), 'var(--green)') + ' '
+      : (r.xero_status !== 'VOIDED' && r.amount_due != null && Number(r.amount_due) < Number(r.total)) ? pill('PARTLY PAID', 'var(--amber)', invMoney(r.amount_due) + ' still due') + ' ' : '';
+    const html = paid + (r.xero_invoice_id
       ? pill(r.xero_status === 'VOIDED' ? 'VOID IN XERO' : 'IN XERO', 'var(--green)')
       : r.xero_push_error ? pill('NOT IN XERO', 'var(--red)', r.xero_push_error)
       : (r.invoice_date < pushFrom ? pill('PEACHTREE (DEC)', 'var(--muted)', 'December invoice — goes to Xero with the open-AR import if unpaid at Dec 31')
-                                   : pill('XERO TONIGHT', 'var(--amber)', 'Goes to Xero in tonight\'s push'));
+                                   : pill('XERO TONIGHT', 'var(--amber)', 'Goes to Xero in tonight\'s push')));
     tags.filter(t => t.dataset.inv === r.id).forEach(t => { t.innerHTML = html; });
   });
 }

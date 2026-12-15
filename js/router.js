@@ -32,6 +32,7 @@ function routerNavigate(hash) {
       case 'timesheet':   if (typeof openTimesheetPanel  === 'function') openTimesheetPanel();  break;
       case 'scheduler':   if (typeof openSchedulerPanel  === 'function') openSchedulerPanel();  break;
       case 'loa':         if (typeof openLoaPanel        === 'function') openLoaPanel();        break;
+      case 'receivables': if (typeof openReceivablesPanel === 'function') openReceivablesPanel(); break;
       case 'vendors':     if (typeof openVendorsPanel    === 'function') openVendorsPanel();    break;
       case 'mypurchases': if (typeof openMyPurchasesPanel === 'function') openMyPurchasesPanel(); break;
       case 'purchases':   if (typeof openPurchasesPanel  === 'function') openPurchasesPanel();  break;
@@ -112,6 +113,7 @@ function routerHookFunctions() {
     ['openTimesheetPanel',      'timesheet'],
     ['openSchedulerPanel',      'scheduler'],
     ['openLoaPanel',            'loa'],
+    ['openReceivablesPanel',    'receivables'],
     ['openVendorsPanel',        'vendors'],
     ['openMyPurchasesPanel',    'mypurchases'],
     ['openPurchasesPanel',      'purchases'],

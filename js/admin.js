@@ -2845,6 +2845,8 @@ const CAPABILITY_DEFS = [
   { key: 'view_billing', label: 'View Billing Queue', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'create_invoices', label: 'Create & Send Invoices', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'void_invoices', label: 'Undo / Void Invoices', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'view_receivables', label: 'View Receivables (view only)', section: 'Accounting', group: 'Billing & Purchasing' },
+  { key: 'record_payments', label: 'Receive Money & Notes (Receivables)', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'view_purchases', label: 'View All Purchases (Accounting)', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'bill_purchases', label: 'Bill & Close POs', section: 'Accounting', group: 'Billing & Purchasing' },
   { key: 'view_vendors', label: 'View Vendors', section: 'Accounting', group: 'Vendors' },

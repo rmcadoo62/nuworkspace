@@ -15,6 +15,7 @@
         '#timesheet': 'Timesheet',
         '#scheduler': 'Scheduler',
         '#loa': 'LOA',
+        '#receivables': 'Receivables',
         '#vendors': 'Vendors',
         '#clients': 'Clients',
         '#shipping': 'Shipping & Receiving',
@@ -227,6 +228,7 @@ document.addEventListener('DOMContentLoaded', function () {
     { name: 'openReportPage',         label: 'Report'              },
     { name: 'openSchedulerPanel',     label: 'Scheduler'           },
     { name: 'openLoaPanel',           label: 'LOA'                 },
+    { name: 'openReceivablesPanel',   label: 'Receivables'         },
     { name: 'openVendorsPanel',       label: 'Vendors'             },
     { name: 'openMyPurchasesPanel',   label: 'My Purchase Requests' },
     { name: 'openPurchasesPanel',     label: 'Purchases'           },
@@ -380,7 +382,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Hash -> department. My Workspace pages (Home, Dashboard, Projects,
   // Scheduler, LOA, Shipping, Timesheet...) leave the current tab alone.
   const HASH_DEPT = {
-    vendors: 'billing',
+    vendors: 'billing', receivables: 'billing',
     'reports/overview': 'production', 'reports/stale': 'production', 'reports/revenue': 'production',
     'reports/billing': 'billing', purchases: 'billing',
     clients: 'quotes', surveys: 'quotes',
