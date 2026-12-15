@@ -1324,6 +1324,11 @@ function renderClientDrawerBody() {
           <input class="full" id="cdAcctEmail" type="text" value="${(c?.accountingEmail||'').replace(/"/g,'&quot;')}" placeholder="ap@company.com" />
           <div style="font-size:11px;color:var(--muted);margin-top:4px">Separate several addresses with ;  &mdash; or, for customers billed through a portal, write the portal (e.g. "Coupa portal", "WAWF").</div>
         </div>
+        <div class="client-field" style="margin-top:10px;max-width:240px">
+          <label>Payment Terms <span style="font-weight:400;color:var(--muted)">(used on invoices)</span></label>
+          <input class="full" id="cdTerms" type="text" list="cdTermsList" value="${(c?.terms||'Net 30').replace(/"/g,'&quot;')}" placeholder="Net 30" />
+          <datalist id="cdTermsList">${['Net 15','Net 30','Net 35','Net 45','Net 60','Net 90','C.O.D.','Payment in Advance'].map(t => `<option value="${t}">`).join('')}</datalist>
+        </div>
       </div>
       <div class="client-detail-section">
         <div class="client-detail-section-title">Address</div>
@@ -1951,6 +1956,7 @@ async function saveClientDrawer() {
     phone:   document.getElementById('cdPhone')?.value.trim()||null,
     website: document.getElementById('cdWebsite')?.value.trim()||null,
     accounting_email: document.getElementById('cdAcctEmail')?.value.trim()||null,
+    terms:   document.getElementById('cdTerms')?.value.trim()||'Net 30',
     address: document.getElementById('cdAddress')?.value.trim()||null,
     city:    document.getElementById('cdCity')?.value.trim()||null,
     state:   document.getElementById('cdState')?.value.trim()||null,
@@ -1959,14 +1965,14 @@ async function saveClientDrawer() {
   };
   if (_clientDrawerId) {
     const c = clientStore.find(x => x.id === _clientDrawerId);
-    if (c) Object.assign(c, { name: fields.name, phone: fields.phone||'', website: fields.website||'', accountingEmail: fields.accounting_email||'', address: fields.address||'', city: fields.city||'', state: fields.state||'', zip: fields.zip||'', notes: fields.notes||'' });
+    if (c) Object.assign(c, { name: fields.name, phone: fields.phone||'', website: fields.website||'', accountingEmail: fields.accounting_email||'', terms: fields.terms, address: fields.address||'', city: fields.city||'', state: fields.state||'', zip: fields.zip||'', notes: fields.notes||'' });
     if (sb) await dbUpdate('clients', _clientDrawerId, fields);
     document.getElementById('clientDrawerTitle').textContent = name;
     toast('✓ Client saved');
   } else {
     const saved = sb ? await dbInsert('clients', fields) : null;
     const newId = saved?.id || 'local-' + Date.now();
-    clientStore.push({ id: newId, name: fields.name, phone: fields.phone||'', website: fields.website||'', accountingEmail: fields.accounting_email||'', address: fields.address||'', city: fields.city||'', state: fields.state||'', zip: fields.zip||'', notes: fields.notes||'' });
+    clientStore.push({ id: newId, name: fields.name, phone: fields.phone||'', website: fields.website||'', accountingEmail: fields.accounting_email||'', terms: fields.terms, address: fields.address||'', city: fields.city||'', state: fields.state||'', zip: fields.zip||'', notes: fields.notes||'' });
     _clientDrawerId = newId;
     document.getElementById('clientDrawerTitle').textContent = name;
     toast('✓ Client added');
