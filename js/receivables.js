@@ -184,6 +184,7 @@ function arAgingHtml() {
   if (!arItems.length) return '<div class="ar-empty">No open invoices yet.<br>The Peachtree list gets loaded here, and invoices sent from the Billing Queue show up on their own.</div>';
   if (!g.length) return '<div class="ar-empty">Nothing open matches that search.</div>';
   const all = arSums(g.flatMap(x => x.items));
+  const age = arSums(g.flatMap(x => x.items).filter(arIsInv)).b;   // credits left out, so this row adds up to Open invoices
   const money = c => `<span class="${c < 0 ? 'ar-neg' : ''}">${arFmt(c)}</span>`;
   return `
     <div class="ar-totals">
@@ -191,8 +192,8 @@ function arAgingHtml() {
       <div class="ar-tot"><div class="ar-tot-l">Credits</div><div class="ar-tot-v">${money(all.credit)}</div></div>
       <div class="ar-tot"><div class="ar-tot-l">Net</div><div class="ar-tot-v">${all.t < 0 ? '-' : ''}$${arFmt(Math.abs(all.t))}</div></div>
     </div>
-    <div class="ar-totals"><div class="ar-tot ar-tot-cap">Net by age</div>
-      ${AR_BUCKETS.map((l, k) => `<div class="ar-tot"><div class="ar-tot-l">${l} days</div><div class="ar-tot-v">${money(all.b[k])}</div></div>`).join('')}
+    <div class="ar-totals"><div class="ar-tot ar-tot-cap">Open invoices by age</div>
+      ${AR_BUCKETS.map((l, k) => `<div class="ar-tot"><div class="ar-tot-l">${l} days</div><div class="ar-tot-v">${arFmt(age[k])}</div></div>`).join('')}
     </div>
     ${g.map(c => {
       const s = arSums(c.items);
