@@ -1893,7 +1893,7 @@ async function refreshDashboard(btn) {
         dcas: r.dcas||'', customerWitness: r.customer_witness||'', tpApproval: r.tp_approval||'', dpas: r.dpas||'', cui: r.cui||'',
         testDesc: r.test_description||'', testArticleDesc: r.test_article_description||'', quoteNumber: r.quote_number||'',
         creditHold: r.credit_hold||false,
-        needUpdatedPo: r.need_updated_po||false,
+        needUpdatedPo: r.need_updated_po||false, holdReports: r.hold_reports, billWhenComplete: r.bill_when_complete||false,
         testcompleteDate: r.testcomplete_date||'',
         billedRevenue: r.billed_revenue ? parseFloat(r.billed_revenue) : 0,
         expectedRevenue: r.expected_revenue ? parseFloat(r.expected_revenue) : 0,

@@ -493,7 +493,12 @@ function renderInfoSheet(projId) {
             const shown = val
               ? escHtmlAcct(val)
               : '<span style="color:var(--amber);font-weight:600">Missing' + (canEditInfo ? ' &mdash; click to add' : '') + '</span>';
-            return `<div class="info-field" data-key="acctEmail">
+            return `<div class="info-field" data-key="terms">
+              <div class="info-field-label">Payment Terms</div>
+              <div class="info-field-value${canEditInfo ? ' info-click-edit' : ''}" id="ifv-terms"
+                ${canEditInfo ? `onclick="inlineEditTerms('${projId}','${cl.id}',this)" title="Saved on the client, for all its jobs" style="cursor:pointer"` : ''}>${escHtmlAcct(cl.terms || 'Net 30')}</div>
+            </div>
+            <div class="info-field" data-key="acctEmail">
               <div class="info-field-label">Accounting Email</div>
               <div class="info-field-value${canEditInfo ? ' info-click-edit' : ''}" id="ifv-acctEmail"
                 ${canEditInfo ? `onclick="inlineEditAccountingEmail('${projId}','${cl.id}',this)" title="Where invoices go (saved on the client)" style="cursor:text;word-break:break-word"` : 'style="word-break:break-word"'}>${shown}</div>
@@ -758,6 +763,44 @@ async function inlineEditAccountingEmail(projId, clientId, el) {
     if (e.key === 'Enter') { input.blur(); }
     if (e.key === 'Escape') { done = true; renderInfoSheet(projId); }
   });
+}
+
+// Payment terms are stored on the client (clients.terms), the same value as the client
+// card, so a change here applies to every job for that customer. C.O.D. turns on
+// Hold Reports Until Paid (job-holds.js).
+function inlineEditTerms(projId, clientId, el) {
+  if (!requireInfoEdit()) return;
+  if (el.querySelector('select')) return;
+  const cl = clientStore.find(c => c.id === clientId);
+  if (!cl) return;
+  const cur = cl.terms || 'Net 30';
+  const list = ['Net 15', 'Net 30', 'Net 35', 'Net 45', 'Net 60', 'Net 90', 'C.O.D.', 'Payment in Advance'];
+  if (!list.includes(cur)) list.unshift(cur);
+  const sel = document.createElement('select');
+  sel.className = 'info-input';
+  sel.setAttribute('aria-label', 'Payment terms');
+  sel.style.cssText = 'width:100%;margin:0';
+  list.concat('Other…').forEach(t => sel.add(new Option(t, t, false, t === cur)));
+  el.innerHTML = '';
+  el.appendChild(sel);
+  sel.onclick = e => e.stopPropagation();
+  sel.focus();
+  let done = false;
+  const save = async () => {
+    if (done) return; done = true;
+    let val = sel.value;
+    if (val === 'Other…') val = (prompt('Payment terms for ' + cl.name, cur) || '').trim();
+    if (!val || val === cur) { renderInfoSheet(projId); return; }
+    const { error } = await sb.from('clients').update({ terms: val }).eq('id', clientId);
+    if (error) { renderInfoSheet(projId); toast('⚠ Could not save: ' + error.message); return; }
+    cl.terms = val;
+    renderInfoSheet(projId);
+    renderProjStickyHeader(projId);
+    toast('✓ ' + cl.name + ' is now ' + val + ' on all its jobs');
+  };
+  sel.addEventListener('change', save);
+  sel.addEventListener('blur', () => { if (!done) { done = true; renderInfoSheet(projId); } });
+  sel.addEventListener('keydown', e => { if (e.key === 'Escape') sel.blur(); });
 }
 
 async function inlineEditDesc(projId, key, el) {
@@ -3059,7 +3102,7 @@ function renderInfoTasks(projId, filter) {
       const pLabel = {urgent:'Urgent', high:'High', medium:'Medium', low:'Low'};
       const pri = t.priority || 'medium';
       const empM = employees.find(e => e.initials === t.assign) || {color:'#555'};
-      const statusOpts = ['new','inprogress','prohold','accthold','complete','cancelled']
+      const statusOpts = ['new','inprogress','prohold',...(t.status==='accthold'?['accthold']:[]),'complete','cancelled']
         .concat(t.status === 'billed' ? ['billed'] : [])
         .map(s => {
         const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','accthold':'Accounting Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
@@ -3345,8 +3388,7 @@ function renderProjStickyHeader(projId) {
     (info.startDate||info.endDate ? '<span style="font-size:11px;color:var(--muted);font-family:\"JetBrains Mono\",monospace">'+fmtDate(info.startDate)+(info.startDate&&info.endDate?' → ':'')+fmtDate(info.endDate)+'</span>' : '')+
     (info.creditHold ? '<div class="credit-hold-checkbox-wrap active" onclick="toggleCreditHold(\''+projId+'\')"><span>⚠ CREDIT HOLD</span></div>' :
       '<div class="credit-hold-checkbox-wrap" onclick="toggleCreditHold(\''+projId+'\')"><span>Credit Hold</span></div>')+
-    (info.needUpdatedPo ? '<div class="need-po-checkbox-wrap active" onclick="toggleNeedUpdatedPo(\''+projId+'\')" ><span>⚠ Need Updated PO</span></div>' :
-      '<div class="need-po-checkbox-wrap" onclick="toggleNeedUpdatedPo(\''+projId+'\')" ><span>Need Updated PO</span></div>')+
+    jhChips(projId)+   // Need Updated PO, Bill When Complete, Hold Reports Until Paid (job-holds.js)
     '<div style="margin-left:auto;display:flex;gap:6px;flex-shrink:0">'+
     
     ((typeof can === 'function' && can('delete_projects')) ? '<button class="info-edit-btn" onclick="confirmDeleteProject(\x27'+projId+'\x27)" style="color:var(--red);border-color:rgba(208,64,64,0.3)">&#x1F5D1; Delete</button>' : '')+

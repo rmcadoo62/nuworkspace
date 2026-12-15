@@ -500,7 +500,7 @@ function renderTasksPanel(projId) {
 
     const canEditTask = typeof can === 'function' ? can('edit_tasks') : true;
     const empM = (t.assignId && employees.find(e => e.id === t.assignId)) || employees.find(e => e.initials === t.assign) || {color:'#555'};
-    const statusOpts = ['new','inprogress','prohold','accthold','complete','cancelled']
+    const statusOpts = ['new','inprogress','prohold',...(t.status==='accthold'?['accthold']:[]),'complete','cancelled']
       .concat(t.status === 'billed' ? ['billed'] : [])
       .map(s => {
         const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','accthold':'Accounting Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
@@ -548,7 +548,7 @@ function renderTasksPanel(projId) {
         <div onclick="event.stopPropagation()">
           <select class="inline-edit-select" onchange="inlineSave('${t._id}','${projId}','salesCat',this.value)" style="color:var(--amber);font-family:'JetBrains Mono',monospace;font-size:10px;padding:2px 2px;width:100%" ${canEditTask ? '' : 'disabled'}>${salesOpts}</select>
         </div>
-        <div class="${canEditTask ? 'itt-name '+( t.done?'done':'')+' itt-cell-edit' : 'itt-name '+(t.done?'done':'')}" ${canEditTask ? `onclick="inlineEditName('${t._id}','${projId}');event.stopPropagation()"` : ''}>${t.name}${t.revenueType==='nocharge'?'<span style="margin-left:6px;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;background:rgba(208,64,64,0.12);color:var(--red)">NC</span>':''}${clBadgeHtml(t._id)}</div>
+        <div class="${canEditTask ? 'itt-name '+( t.done?'done':'')+' itt-cell-edit' : 'itt-name '+(t.done?'done':'')}" ${canEditTask ? `onclick="inlineEditName('${t._id}','${projId}');event.stopPropagation()"` : ''}>${t.name}${t.revenueType==='nocharge'?'<span style="margin-left:6px;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;background:rgba(208,64,64,0.12);color:var(--red)">NC</span>':''}${typeof jhTaskTag==='function'?jhTaskTag(t):''}${clBadgeHtml(t._id)}</div>
         <div onclick="event.stopPropagation()" style="display:flex;align-items:center;min-width:0;overflow:hidden;padding-right:16px;box-sizing:border-box">
           <select class="status-pill-select" style="min-width:0;flex:1;color:#000;background:${(t.status||'new')==='new'?'#fff':statusColor(t.status||'new')+('80')};border-color:${(t.status||'new')==='new'?'#bbb':statusColor(t.status||'new')+('99')}"
             onchange="inlineSave('${t._id}','${projId}','status',this.value);this.style.color='#000';this.style.background=this.value==='new'?'#fff':statusColor(this.value)+'80';this.style.borderColor=this.value==='new'?'#bbb':statusColor(this.value)+'99'" ${canEditBilled ? '' : 'disabled'}${billedLock ? ' title="Billed — locked. Unlock from the Billing Queue."' : ''}>${statusOpts}</select>
@@ -1987,7 +1987,6 @@ function ensureBulkAddModal() {
               <option value="new">New</option>
               <option value="inprogress">In Progress</option>
               <option value="prohold">Production Hold</option>
-              <option value="accthold">Accounting Hold</option>
             </select>
           </label>
           <label>Revenue Type

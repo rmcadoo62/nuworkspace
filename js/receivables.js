@@ -114,6 +114,7 @@ async function arReload() {
     if (rec.error) throw rec.error;
     if (cred.error) throw cred.error;
     arAllYears = null; arAllRows = {}; arAllHits = null;   // All Invoices reloads too
+    if (typeof jhStale === 'function') jhStale();          // job header and Billing Queue re-check what is unpaid
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
     arRender();
   } catch (e) {

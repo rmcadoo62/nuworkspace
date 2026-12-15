@@ -128,11 +128,12 @@ async function invCreateForJob(projId) {
   const lastBilled = taskStore.filter(t => t.proj === projId && t.status === 'billed' && t.billedDate).map(t => String(t.billedDate).slice(0, 10)).sort().pop() || '';
   const shownBefore = t => t.revenueType === 'nocharge' && !!t.completedDate && !!lastBilled && String(t.completedDate).slice(0, 10) <= lastBilled;
 
+  const cod = typeof jhHold === 'function' && jhHold(projId);   // Hold Reports Until Paid
   const drafts = Object.keys(byPo).sort().map(po => {
     const ts = byPo[po].slice().sort((a, b) => (a.taskNum || 0) - (b.taskNum || 0));
     return {
       projId, jobNo: proj.name || '', clientId: client.id, po,
-      terms: client.terms || 'Net 30',
+      cod, terms: cod ? 'C.O.D.' : (client.terms || 'Net 30'),
       lastBilled,
       off: ts.filter(shownBefore).map(line), lines: ts.filter(t => !shownBefore(t)).map(line),
     };
@@ -247,7 +248,7 @@ function invRender() {
   box.innerHTML = `
   <div style="display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--border)">
     <div style="flex:1">
-      <div style="font-size:11.5px;color:#c084fc;font-weight:700">INVOICE ${invIdx + 1} OF ${n}</div>
+      <div style="font-size:11.5px;color:#c084fc;font-weight:700">${d.cod ? 'C.O.D. ' : ''}INVOICE ${invIdx + 1} OF ${n}</div>
       <div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--text)">Job ${invEsc(d.jobNo)} · ${invEsc(client.name || '')}</div>
     </div>
     <button class="btn btn-ghost" style="font-size:12px" onclick="invClose()">Cancel${n > 1 ? ' all' : ''}</button>
@@ -307,6 +308,7 @@ function invRender() {
         <button class="btn btn-ghost" style="font-size:12px" onclick="invPreviewPdf()">&#x1F4C4; Preview PDF</button>
         <button class="btn btn-ghost" style="font-size:12px" onclick="invSendTest()" title="Emails the PDF to you only — no number used, nothing saved">&#x2709; Send test to me</button>
       </div>
+      ${d.cod ? '<div style="font-size:12.5px;line-height:1.5;color:var(--text);border:1px solid var(--amber);border-radius:8px;padding:9px 11px">The procedure or report on this invoice stays on hold until it is paid. Don\'t attach it or send it yet.</div>' : ''}
       <button id="invSendBtn" class="btn" style="background:#c084fc;color:#fff;font-size:14px;font-weight:700;padding:11px" onclick="invSend()">${isMail ? 'Send Invoice' : 'Mark as Sent'}${invIdx + 1 < n ? ' &amp; Next →' : ''}</button>
       <div style="font-size:11px;color:var(--muted);line-height:1.5">On Send: the invoice gets its INV- number, the tasks turn Billed and the invoice locks. December: also enter it in Peachtree under the same number. Xero sync starts ${invLongDate(invSettings.xero_push_from)}.</div>
     </div>
@@ -542,6 +544,7 @@ async function invSend() {
     return;
   }
   const invNo = res.invoice_number;
+  if (typeof jhStale === 'function') jhStale();
 
   // Local task store: Billed, linked; Peachtree field carries the same number for the December pilot
   d.lines.forEach(l => {
@@ -691,6 +694,7 @@ async function invDoVoid(invoiceId, projId) {
     return;
   }
   document.getElementById('invVoidModal')?.classList.remove('open');
+  if (typeof jhStale === 'function') jhStale();
   taskStore.filter(t => t.invoiceId === invoiceId).forEach(t => {
     t.invoiceId = null; t.status = 'complete'; t.billedDate = '';
     if (t.peachtreeInv === data.invoice_number) t.peachtreeInv = '';

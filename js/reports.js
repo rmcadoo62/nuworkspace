@@ -40,6 +40,8 @@ async function renderBillingQueue() {
   const el = document.getElementById('tab-billing');
   if (!el) return;
 
+  await jhLoad();   // unpaid invoices on held jobs (job-holds.js)
+
   // Refresh revenue_type from DB for complete tasks
   if (sb) {
     const { data: rtRows } = await sb.from('tasks').select('id, revenue_type').eq('status', 'complete');
@@ -54,11 +56,11 @@ async function renderBillingQueue() {
 
   // Complete tasks from non-closed projects only
   const closedProjIds = new Set(projects.filter(p => (projectInfo[p.id]||{}).status === 'closed').map(p => p.id));
-  const tasks = taskStore.filter(t => t.status === 'complete' && !closedProjIds.has(t.proj) && t.revenueType !== 'nocharge');
+  const doneTasks = taskStore.filter(t => t.status === 'complete' && !closedProjIds.has(t.proj) && t.revenueType !== 'nocharge');
 
   // Group by job
   const groupMap = {};
-  tasks.forEach(t => {
+  doneTasks.forEach(t => {
     if (!groupMap[t.proj]) {
       const proj = projects.find(p => p.id === t.proj) || {};
       const info = projectInfo[t.proj] || {};
@@ -70,8 +72,17 @@ async function renderBillingQueue() {
     }
     groupMap[t.proj].tasks.push(t);
   });
-  const groups = Object.values(groupMap).sort((a,b) => (a.projName||'').localeCompare(b.projName||'', undefined, {numeric:true}));
-  groups.forEach(g => g.tasks.sort((a,b) => (a.taskNum||0) - (b.taskNum||0)));
+  const allGroups = Object.values(groupMap).sort((a,b) => (a.projName||'').localeCompare(b.projName||'', undefined, {numeric:true}));
+  // The job's buttons decide what can be billed (job-holds.js). g.tasks = billable now; g.b.held = shown greyed.
+  allGroups.forEach(g => {
+    g.b = jhBill(g.projId, g.tasks);
+    g.cod = jhHold(g.projId);
+    g.tasks = g.b.ready.sort((a,b) => (a.taskNum||0) - (b.taskNum||0));
+  });
+  const groups  = allGroups.filter(g => g.tasks.length);
+  const waiting = allGroups.filter(g => !g.tasks.length);
+  const tasks   = groups.flatMap(g => g.tasks);
+  const waitVal = allGroups.reduce((s,g) => s + g.b.held.reduce((x,h) => x + (h.t.fixedPrice||0), 0), 0);
 
   // Drop selections for tasks no longer in the queue
   const shown = new Set(tasks.map(t => t._id));
@@ -98,6 +109,7 @@ async function renderBillingQueue() {
         <a href="#" class="bq-proj-badge" style="font-size:12px;padding:3px 9px;text-decoration:none;color:var(--blue);cursor:pointer" onclick="event.preventDefault();selectProjectById('${g.projId}')" title="Open job ${bqEsc(g.projName)}">${bqEsc(g.projName)} &#x2197;</a>
         <span style="font-weight:600;font-size:13.5px">${bqEsc(g.clientName)}</span>
         ${g.po ? `<span style="font-size:11.5px;color:var(--muted)">PO ${bqEsc(g.po)}</span>` : ''}
+        ${g.cod ? '<span class="jh-tag amber" title="Procedures and reports are not sent until they are paid for">Hold Until Paid</span>' : ''}
         ${g.needPo ? `<span style="font-size:11px;font-weight:700;color:var(--red);background:rgba(208,64,64,0.10);border:1px solid rgba(208,64,64,0.35);border-radius:12px;padding:2px 9px" title="This job needs an updated PO">&#x26A0; Need Updated PO</span>` : ''}
         <span style="flex:1"></span>
         <span style="font-size:11.5px;color:var(--muted)">${note}</span>
@@ -108,7 +120,7 @@ async function renderBillingQueue() {
           onkeydown="if(event.key==='Enter'||event.key==='Tab'&&!event.shiftKey){event.preventDefault();bqNextInv('${g.projId}')}"
           onfocus="this.style.borderColor='var(--blue)'" onblur="this.style.borderColor='#f59e0b'">
         <button class="btn" style="background:#c084fc;color:#fff;font-size:11.5px;padding:5px 12px" onclick="bqBillJob('${g.projId}')" title="Mark the checked tasks (or all, if none are checked) Billed under this Peachtree invoice #">Bill</button>
-        ${typeof invCanCreate === 'function' && invCanCreate() ? `<button class="btn" style="background:var(--green);color:#fff;font-size:11.5px;padding:5px 12px" onclick="invCreateForJob('${g.projId}')" title="Create a Workspace invoice (INV-) for the checked tasks, or all if none are checked — one invoice per PO">&#x1F9FE; Create Invoice</button>` : ''}
+        ${typeof invCanCreate === 'function' && invCanCreate() ? `<button class="btn" style="background:var(--green);color:#fff;font-size:11.5px;padding:5px 12px" onclick="invCreateForJob('${g.projId}')" title="Create a Workspace invoice (INV-) for the checked tasks, or all if none are checked — one invoice per PO">&#x1F9FE; ${g.cod ? 'Create C.O.D. Invoice' : 'Create Invoice'}</button>` : ''}
       </div>
       <table class="bq-table" style="table-layout:fixed">
         <thead><tr>
@@ -129,6 +141,11 @@ async function renderBillingQueue() {
               <td style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace">${fmtD(t)}</td>
               <td style="text-align:right;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--green);font-weight:600">${t.fixedPrice ? fmt$(t.fixedPrice) : '—'}</td>
             </tr>`).join('')}
+          ${g.b.held.map(h => `
+            <tr class="jh-dim"><td></td>
+              <td>${h.t.taskNum?`<span class="jh-num">#${h.t.taskNum}</span>`:''}${bqEsc(h.t.name)} <span class="jh-tag amber">${bqEsc(h.why)}</span></td>
+              <td style="font-size:11px;font-family:'JetBrains Mono',monospace">${fmtD(h.t)}</td>
+              <td style="text-align:right;font-family:'JetBrains Mono',monospace;font-size:12px">${h.t.fixedPrice ? fmt$(h.t.fixedPrice) : '—'}</td></tr>`).join('')}
         </tbody>
       </table>
     </div>`;
@@ -141,7 +158,7 @@ async function renderBillingQueue() {
           <div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--text)">&#x1F4B3; Billing Queue</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px">Completed tasks by job. Check the tasks, type each job's Peachtree invoice #, then Bill that job — or Bill All to do every job with a # at once.</div>
         </div>
-        <button class="btn btn-ghost" style="font-size:12px" onclick="renderBillingQueue()">&#x21BB; Refresh</button>
+        <button class="btn btn-ghost" style="font-size:12px" onclick="jhStale();renderBillingQueue()">&#x21BB; Refresh</button>
         <button class="btn btn-ghost" style="font-size:12px;color:var(--red)" onclick="bulkMarkNoCharge()">🚫 Remove No Charge</button>
       </div>
 
@@ -158,9 +175,9 @@ async function renderBillingQueue() {
           <div style="font-size:11px;color:var(--muted);margin-top:2px">${selTasks.length} task${selTasks.length!==1?'s':''} · ${selJobs} job${selJobs!==1?'s':''}</div>
         </div>
         <div class="bq-sum-card">
-          <div class="bq-sum-label">Jobs</div>
-          <div class="bq-sum-val" style="color:var(--blue)">${groups.length}</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:2px">with complete tasks</div>
+          <div class="bq-sum-label">Waiting to Bill</div>
+          <div class="bq-sum-val" style="color:var(--amber)">${fmt$(waitVal)}</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:2px">done, but on hold</div>
         </div>
       </div>
 
@@ -169,13 +186,16 @@ async function renderBillingQueue() {
         <div class="bq-sel-info">Type the Peachtree # on each job you're billing (Enter jumps to the next job). Jobs with a # but nothing checked bill all their tasks.</div>
         <button id="bqBillAllBtn" class="btn" style="background:#c084fc;color:#fff;font-size:12px;padding:7px 18px" onclick="bqBillAll()">&#x2714; Bill All</button>
       </div>` : ''}
+      ${tasks.length ? jhSection('Ready to invoice', groups.length, '') : ''}
       ${tasks.length === 0 ? `
         <div style="text-align:center;padding:48px;color:var(--muted)">
           <div style="font-size:40px;margin-bottom:12px">&#x2705;</div>
           <div style="font-size:15px;font-weight:600;color:var(--text);margin-bottom:6px">All caught up!</div>
-          <div style="font-size:13px">No completed tasks waiting to be billed.</div>
+          <div style="font-size:13px">Nothing is ready to be billed.</div>
         </div>
       ` : groups.map(groupHtml).join('')}
+      ${jhWaitingHtml(waiting)}
+      ${jhPayHtml()}
     </div>
   `;
   el.querySelectorAll('input[data-bq-partial="1"]').forEach(cb => { cb.indeterminate = true; });
@@ -289,6 +309,7 @@ async function bqApplyBilled(projId, ids, inv, quiet) {
   }
   // The queue writes straight to Supabase (bypassing inlineSave), so recompute the job status here.
   if (typeof computeAndApplyJobStatus === 'function') await computeAndApplyJobStatus(projId);
+  jhStale();
   ids.forEach(id => bqSelected.delete(id));
   delete bqInvDraft[projId];
   const proj = projects.find(p => p.id === projId) || {};
@@ -2214,7 +2235,7 @@ async function loadClosedProjects(el) {
           remaining: r.remaining||'', notes: r.notes||'', desc: r.description||'',
           dcas: r.dcas||'', customerWitness: r.customer_witness||'', tpApproval: r.tp_approval||'',
           dpas: r.dpas||'', cui: r.cui||'', quoteNumber: r.quote_number||'',
-          creditHold: r.credit_hold||false, needUpdatedPo: r.need_updated_po||false,
+          creditHold: r.credit_hold||false, needUpdatedPo: r.need_updated_po||false, holdReports: r.hold_reports, billWhenComplete: r.bill_when_complete||false,
           testcompleteDate: r.testcomplete_date||'',
           testDesc: r.test_description||'', testArticleDesc: r.test_article_description||'',
           billedRevenue: r.billed_revenue ? parseFloat(r.billed_revenue) : 0,

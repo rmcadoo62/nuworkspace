@@ -2131,6 +2131,8 @@ const AUDIT_FIELD_DEFS = {
     { key: 'phase',         label: 'Condition/Phase' },
     { key: 'credit_hold',   label: 'Credit Hold' },
     { key: 'need_updated_po',label: 'Need Updated PO' },
+    { key: 'bill_when_complete',label: 'Bill When Complete' },
+    { key: 'hold_reports',  label: 'Hold Reports Until Paid' },
     { key: 'pm',            label: 'PM Assignment' },
     { key: 'contract_amount',label: 'Contract Amount' },
     { key: 'primary_contact',label: 'Primary Contact' },
@@ -2156,7 +2158,7 @@ const AUDIT_FIELD_DEFS = {
 // per-browser localStorage settings so tracking is one shared policy.
 const AUDIT_DEFAULTS = {
   tasks:     ['status','assignee','revenue_type','fixed_price'],
-  projects:  ['status','credit_hold','need_updated_po'],
+  projects:  ['status','credit_hold','need_updated_po','hold_reports','bill_when_complete'],
   employees: ['permission_level','termination_date'],
   shipping:  ['received','shipped'],
 };

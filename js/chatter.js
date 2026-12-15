@@ -444,7 +444,7 @@ function renderNotifPanel() {
     return '<div class="notif-item' + (n.read ? '' : ' unread') + '" onclick="notifClick(\x27' + n.id + '\x27,\x27' + (n.projId||'') + '\x27)">' +
       '<div class="notif-item-avatar" style="background:' + (n.fromColor||'#888') + ';color:#fff">' + (n.fromInitials||'?') + '</div>' +
       '<div class="notif-item-body">' +
-        '<div class="notif-item-title">' + (proj
+        '<div class="notif-item-title">' + (proj && n.fromName !== 'Receivables'
           ? '<strong>' + n.fromName + '</strong> mentioned you in <strong>' + proj.name + '</strong>: ' + displayPreview
           : displayPreview
         ) + '</div>' +
