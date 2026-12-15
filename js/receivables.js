@@ -6,6 +6,8 @@
 //                      credits as negatives, dated follow-up notes, print.
 //   Receive Money    — check or wire → mark the invoices it pays.
 //   Receipts         — what was logged, with Undo.
+//   All Invoices     — master list, INV- and Peachtree back to 2010, by year and
+//                      month (view invoice_list, 2026-12-15i_invoice_list.sql).
 //
 // SQL: 2026-12-15c_receivables.sql, 2026-12-15e_receivables_notes.sql,
 // 2026-12-15f_receivables_view_only.sql. The list comes from the ar_open_items view,
@@ -111,6 +113,7 @@ async function arReload() {
     ]);
     if (rec.error) throw rec.error;
     if (cred.error) throw cred.error;
+    arAllYears = null; arAllRows = {}; arAllHits = null;   // All Invoices reloads too
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
     arRender();
   } catch (e) {
@@ -132,13 +135,15 @@ function arRender() {
       <div class="ar-tabs">
         <button class="ar-tab ${arTab === 'aging' ? 'active' : ''}" onclick="arSetTab('aging')">Aged Receivables</button>
         <button class="ar-tab ${arTab === 'receipts' ? 'active' : ''}" onclick="arSetTab('receipts')">Receipts</button>
+        <button class="ar-tab ${arTab === 'all' ? 'active' : ''}" onclick="arSetTab('all')">All Invoices</button>
       </div>
       <div class="ar-spacer"></div>
-      <input class="ar-input ar-search" id="arSearch" type="search" aria-label="Search receivables" placeholder="Customer, invoice, PO, job or check #" value="${arEsc(arSearch)}" oninput="arSearch=this.value;arRenderList()">
+      <input class="ar-input ar-search" id="arSearch" type="search" aria-label="Search receivables" placeholder="Customer, invoice, PO, job or check #" value="${arEsc(arSearch)}" oninput="arSearch=this.value;arTab==='all'?arAllSoon():arRenderList()">
       ${arTab === 'aging' ? '<button class="btn btn-ghost" onclick="arPrint()">Print</button>' : ''}
       ${arCanReceive() ? '<button class="btn ar-btn-green" onclick="arReceive()">Receive Money</button>' : ''}
     </div>
     <div id="arXero">${arXeroBanner()}</div>
+    ${arTab === 'all' ? arAllBar() : ''}
     <div id="arList"></div>`;
   arRenderList();
 }
@@ -192,6 +197,7 @@ async function arPushXero(asked) {
 
 function arSetTab(t) { arTab = t; arRender(); }
 function arRenderList() {
+  if (arTab === 'all') { arAllRender(); return; }
   const el = document.getElementById('arList');
   if (el) el.innerHTML = arTab === 'aging' ? arAgingHtml() : arReceiptsHtml();
 }
@@ -638,4 +644,194 @@ function arPrint() {
     ${all.credit ? `<tr class="c"><td colspan="8">Open invoices</td><td class="n">${arFmt(all.open)}</td><td></td></tr><tr class="c"><td colspan="8">Credits</td><td class="n">${arFmt(all.credit)}</td><td></td></tr>` : ''}</tbody></table></body></html>`);
   w.document.close();
   setTimeout(() => { if (!w.closed) { w.focus(); w.print(); } }, 300);
+}
+
+// ---------------------------------------------------------------------------
+// All Invoices: master list by year and month. Only the years that are open are
+// loaded. A search, status or date looks through every year.
+// ---------------------------------------------------------------------------
+const AR_ALL_COLS = 'source,invoice_id,opening_item_id,doc_number,doc_date,year,client_name,project_id,job_number,customer_po,total,balance,status,paid_date,paid_ref,xero_invoice_id,xero_status,xero_push_error,has_pdf';
+const AR_ALL_MAX = 1000;
+const AR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+let arAllYears = null;       // [{year,n,total,balance}]
+let arAllRows = {};          // year -> rows
+let arAllHits = null;        // { key, rows, more } for a search or filter
+let arAllOpenY = null;       // Set of open years
+let arAllOpenM = new Set();  // open months, '2026-12'
+let arAllOpenD = new Set();  // open invoices
+let arAllDet = {};           // doc_number -> detail html
+let arAllF = { status: '', from: '', to: '' };
+let arAllTimer = null, arAllRun = 0;
+
+function arAllKey() { return JSON.stringify([arSearch.trim().toLowerCase(), arAllF]); }
+function arAllFiltered() { return !!(arSearch.trim() || arAllF.status || arAllF.from || arAllF.to); }
+function arAllSoon() { clearTimeout(arAllTimer); arAllTimer = setTimeout(() => { if (arTab === 'all') arAllRender(); }, 250); }
+function arAllSet(k, v) { arAllF[k] = v; arAllRender(); }
+function arAllClear() { arSearch = ''; arAllF = { status: '', from: '', to: '' }; arRender(); }
+function arAllBar() {
+  const opt = [['', 'All statuses'], ['due', 'Open and partly paid'], ['paid', 'Paid'], ['void', 'Void']];
+  return `<div class="ar-all-bar">
+    <select class="ar-input" aria-label="Status" onchange="arAllSet('status',this.value)">${opt.map(o => `<option value="${o[0]}" ${arAllF.status === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
+    <label>From <input class="ar-input" type="date" value="${arAllF.from}" onchange="arAllSet('from',this.value)"></label>
+    <label>To <input class="ar-input" type="date" value="${arAllF.to}" onchange="arAllSet('to',this.value)"></label>
+    <button class="ar-link" onclick="arAllClear()">Clear</button>
+  </div>`;
+}
+
+async function arAllRender() {
+  const el = document.getElementById('arList');
+  if (!el) return;
+  const run = ++arAllRun, stale = () => run !== arAllRun || arTab !== 'all' || !document.getElementById('arList');
+  try {
+    if (arAllFiltered()) {
+      const key = arAllKey();
+      if (!arAllHits || arAllHits.key !== key) {
+        el.innerHTML = '<div class="ar-empty">Looking…</div>';
+        let q = sb.from('invoice_list').select(AR_ALL_COLS);
+        const t = arSearch.trim().toLowerCase();
+        if (t) q = q.ilike('find', '%' + t.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_') + '%');
+        if (arAllF.status === 'due') q = q.in('status', ['open', 'partial']);
+        else if (arAllF.status) q = q.eq('status', arAllF.status);
+        if (arAllF.from) q = q.gte('doc_date', arAllF.from);
+        if (arAllF.to) q = q.lte('doc_date', arAllF.to);
+        const { data, error } = await q.order('doc_date', { ascending: false }).order('doc_number', { ascending: false }).limit(AR_ALL_MAX);
+        if (stale()) return;
+        if (error) throw error;
+        arAllHits = { key, rows: data || [], more: (data || []).length >= AR_ALL_MAX };
+      }
+      const r = arAllHits.rows;
+      if (!r.length) { el.innerHTML = '<div class="ar-empty">No invoices match.</div>'; return; }
+      const s = arAllSum(r), few = r.length <= 200;
+      el.innerHTML = `<div class="ar-all-sum"><b>${arAllHits.more ? 'Newest ' + AR_ALL_MAX.toLocaleString('en-US') : r.length.toLocaleString('en-US')} invoice${r.length !== 1 ? 's' : ''}</b>
+        <span>Total <b>$${arFmt(s.t)}</b></span><span>Still owed <b>$${arFmt(s.b)}</b></span>${arAllHits.more ? '<span class="ar-late">There are more. Narrow the dates to see them.</span>' : ''}
+        <div class="ar-spacer"></div><button class="ar-link" onclick="arAllExport()">Export to Excel</button></div>` + arAllMonths(r, few, true);
+      return;
+    }
+    if (!arAllYears) {
+      el.innerHTML = '<div class="ar-empty">Loading…</div>';
+      const { data, error } = await sb.from('invoice_list_years').select('*').order('year', { ascending: false });
+      if (stale()) return;
+      if (error) throw error;
+      arAllYears = data || [];
+      if (!arAllOpenY) {     // first time: the newest year, at its newest month
+        arAllOpenY = new Set(arAllYears.length ? [arAllYears[0].year] : []);
+        arAllOpenM.add('newest');
+      }
+    }
+    if (!arAllYears.length) { el.innerHTML = '<div class="ar-empty">No invoices yet.</div>'; return; }
+    const need = [...arAllOpenY].filter(y => !arAllRows[y] && arAllYears.some(x => x.year === y));
+    if (need.length) {
+      arAllDraw(el);
+      const got = await Promise.all(need.map(y => arAll(() => sb.from('invoice_list').select(AR_ALL_COLS).eq('year', y).order('doc_date', { ascending: false }).order('doc_number', { ascending: false }))));
+      need.forEach((y, k) => { arAllRows[y] = got[k]; });
+      if (arAllOpenM.delete('newest') && got[0] && got[0][0]) arAllOpenM.add(got[0][0].doc_date.slice(0, 7));
+      if (stale()) return;
+    }
+    arAllDraw(el);
+  } catch (e) {
+    console.error('[all invoices]', e);
+    if (!stale()) el.innerHTML = `<div class="ar-empty">Could not load the invoices: ${arEsc(e.message || e)}<br><button class="btn btn-ghost" onclick="arAllRender()">Try again</button></div>`;
+  }
+}
+function arAllSum(rows) {
+  return rows.reduce((a, r) => ({ t: a.t + (r.status === 'void' ? 0 : arC(r.total)), b: a.b + arC(r.balance) }), { t: 0, b: 0 });
+}
+function arAllHead(label, n, t, b, open, click, cls) {
+  return `<button class="ar-all-h ${cls}" aria-expanded="${open}" onclick="${click}"><span class="ar-all-c">${open ? '▾' : '▸'}</span><span class="ar-all-l">${label}</span>
+    <span class="ar-sub">${n} invoice${n !== 1 ? 's' : ''}</span><span class="ar-spacer"></span>${b > 0 ? `<span class="ar-sub">Still owed ${arFmt(b)}</span>` : ''}<span class="ar-all-t">${arFmt(t)}</span></button>`;
+}
+function arAllDraw(el) {
+  el.innerHTML = arAllYears.map(y => {
+    const open = arAllOpenY.has(y.year), rows = arAllRows[y.year];
+    return `<div class="ar-cust">${arAllHead(y.year, y.n, arC(y.total), arC(y.balance), open, `arAllTogY(${y.year})`, '')}
+      ${open ? (rows ? `<div class="ar-all-in">${arAllMonths(rows, false, false)}<button class="ar-link ar-all-x" onclick="arAllExport(${y.year})">Export ${y.year} to Excel</button></div>` : '<div class="ar-empty">Loading…</div>') : ''}</div>`;
+  }).join('');
+}
+function arAllMonths(rows, allOpen, hits) {
+  const by = new Map();
+  rows.forEach(r => { const k = r.doc_date.slice(0, 7); if (!by.has(k)) by.set(k, []); by.get(k).push(r); });
+  return [...by].map(([k, list], n) => {
+    const key = (hits ? 'h' : '') + k;
+    // In a search, months start open (all if few, else the first); a click flips that
+    const open = hits ? (allOpen || n === 0) !== arAllOpenM.has(key) : arAllOpenM.has(key);
+    const s = arAllSum(list);
+    return `<div class="ar-all-m">${arAllHead(AR_MONTHS[Number(k.slice(5)) - 1] + ' ' + k.slice(0, 4), list.length, s.t, s.b, open, `arAllTogM('${key}')`, 'm')}
+      ${open ? arAllTable(list) : ''}</div>`;
+  }).join('');
+}
+function arAllTogY(y) { if (!arAllOpenY.delete(y)) arAllOpenY.add(y); arAllRender(); }
+function arAllTogM(k) { if (!arAllOpenM.delete(k)) arAllOpenM.add(k); arAllRender(); }
+
+function arAllStatus(r) {
+  if (r.status === 'void') return '<span class="ar-sub">Void</span>';
+  if (r.status === 'paid') return `<span class="ar-neg">Paid</span>${r.paid_date ? ` <span class="ar-sub">${arDate(r.paid_date)}</span>` : ''}`;
+  if (r.status === 'partial') return 'Partly paid';
+  if (r.status === 'unknown') return '<span class="ar-sub" title="Billed in Peachtree after the last load. Paid or open shows after the next load.">See Peachtree</span>';
+  return 'Open';
+}
+function arAllWhere(r) {
+  if (r.source === 'peachtree') return 'Peachtree';
+  if (r.xero_invoice_id) return r.xero_status === 'VOIDED' ? 'Void in Xero' : 'In Xero';
+  if (r.status === 'void') return 'Workspace';
+  if (r.xero_push_error) return 'Not in Xero';
+  return r.doc_date < '2027-01-01' ? 'Workspace (Dec)' : 'Xero tonight';
+}
+function arAllTable(rows) {
+  return `<div class="ar-scroll"><table class="ar-table ar-all-tb">
+    <colgroup><col style="width:104px"><col style="width:86px"><col><col style="width:230px"><col style="width:112px"><col style="width:112px"><col style="width:124px"><col style="width:120px"></colgroup>
+    <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Job / PO</th><th class="n">Total</th><th class="n">Balance</th><th>Status</th><th>Where</th></tr></thead>
+    <tbody>${rows.map(r => {
+      const open = arAllOpenD.has(r.doc_number), multi = /,/.test(r.job_number || ''), late = r.source === 'workspace' && !r.xero_invoice_id && r.xero_push_error && r.status !== 'void';
+      return `<tr class="${open ? 'ar-all-on' : ''}"><td><button class="ar-link ar-doc" aria-expanded="${open}" onclick="arAllDetail('${arEsc(r.doc_number)}')">${arEsc(r.doc_number)}</button></td>
+        <td>${arDate(r.doc_date)}</td><td>${arEsc(r.client_name || '')}</td>
+        <td>${[r.job_number ? (r.project_id ? `<button class="ar-link" onclick="selectProjectById('${arEsc(r.project_id)}')">Job${multi ? 's' : ''} ${arEsc(r.job_number)}</button>` : 'Job ' + arEsc(r.job_number)) : '', r.customer_po ? 'PO ' + arEsc(r.customer_po) : ''].filter(Boolean).join(' · ')}</td>
+        <td class="n">${arFmt(arC(r.total))}</td><td class="n">${r.balance != null && arC(r.balance) ? arFmt(arC(r.balance)) : ''}</td>
+        <td>${arAllStatus(r)}</td><td><span class="${late ? 'ar-late' : 'ar-sub'}" title="${arEsc(late ? r.xero_push_error : '')}">${arAllWhere(r)}</span></td></tr>
+        ${open ? `<tr class="ar-all-d"><td></td><td colspan="7">${arAllDet[r.doc_number] || 'Loading…'}</td></tr>` : ''}`;
+    }).join('')}</tbody></table></div>`;
+}
+function arAllFind(doc) {
+  return [...(arAllHits ? arAllHits.rows : []), ...Object.values(arAllRows).flat()].find(r => r.doc_number === doc);
+}
+async function arAllDetail(doc) {
+  if (arAllOpenD.delete(doc)) { arAllRender(); return; }
+  arAllOpenD.add(doc);
+  delete arAllDet[doc];
+  arAllRender();
+  const r = arAllFind(doc);
+  if (!r) return;
+  try {
+    const money = r.invoice_id || r.opening_item_id;
+    const [lines, pays] = await Promise.all([
+      r.invoice_id ? sb.from('invoice_lines').select('description,amount,sort_order').eq('invoice_id', r.invoice_id).order('sort_order')
+        : sb.from('tasks').select('name,fixed_price,task_num,projects(name)').eq('peachtree_inv', doc).order('task_num'),
+      money ? sb.from('receipt_applications').select('amount,applied_date,customer_receipts(method,reference),credit:ar_opening_items!receipt_applications_credit_item_id_fkey(doc_number)')
+        .eq(r.invoice_id ? 'invoice_id' : 'opening_item_id', money).is('undone_at', null).order('applied_date') : { data: [] },
+    ]);
+    if (lines.error) throw lines.error;
+    if (pays.error) throw pays.error;
+    const L = (lines.data || []).map(x => ({ d: r.invoice_id ? x.description : x.name, a: arC(r.invoice_id ? x.amount : x.fixed_price) }));
+    const sum = L.reduce((a, x) => a + x.a, 0);
+    let pay = (pays.data || []).map(p => `<div>${arDate(p.applied_date)} ${p.credit ? 'Credit ' + arEsc(p.credit.doc_number) : p.customer_receipts ? (p.customer_receipts.method === 'check' ? 'Check ' : 'Wire ') + arEsc(p.customer_receipts.reference || '') : ''} <b>${arFmt(arC(p.amount))}</b></div>`).join('');
+    if (!pay && r.source === 'peachtree' && r.status === 'paid') pay = r.paid_date ? `<div>${arDate(r.paid_date)} ${arEsc(r.paid_ref || '')}</div>` : '<div class="ar-sub">Closed in Peachtree</div>';
+    arAllDet[doc] = `<div class="ar-all-dg"><div>${L.length ? `<table class="ar-all-lines">${L.map(x => `<tr><td>${arEsc(x.d || '')}</td><td class="n">${x.a ? arFmt(x.a) : 'No Charge'}</td></tr>`).join('')}</table>` : '<span class="ar-sub">No Workspace tasks carry this invoice number.</span>'}
+      ${r.source === 'peachtree' && L.length && sum !== arC(r.total) ? `<div class="ar-sub">The tasks here add up to ${arFmt(sum)}. Peachtree billed ${arFmt(arC(r.total))}.</div>` : ''}</div>
+      <div><b>Payments</b>${pay || '<div class="ar-sub">Nothing yet</div>'}${r.has_pdf && typeof invViewPdfById === 'function' ? `<div style="margin-top:8px"><button class="ar-link" onclick="invViewPdfById('${arEsc(r.invoice_id)}')">View PDF</button></div>` : ''}</div></div>`;
+  } catch (e) { arAllDet[doc] = `<span class="ar-late">Could not load the details: ${arEsc(e.message || e)}</span>`; }
+  if (arTab === 'all' && arAllOpenD.has(doc)) arAllRender();
+}
+
+function arAllExport(year) {
+  const rows = year ? arAllRows[year] : (arAllHits ? arAllHits.rows : []);
+  if (!rows || !rows.length) return;
+  // Text that Excel would turn into a number or a formula is kept as text
+  const tx = v => { const s = String(v == null ? '' : v); return '"' + (/^[=+\-@]|^\d+$/.test(s) ? `=""${s.replace(/"/g, '""""')}""` : s.replace(/"/g, '""')) + '"'; };
+  const st = { paid: 'Paid', partial: 'Partly paid', open: 'Open', void: 'Void', unknown: 'See Peachtree' };
+  const out = ['Invoice,Date,Customer,Job,PO,Total,Balance,Status,Paid date,Payment,Where'].concat(rows.map(r =>
+    [tx(r.doc_number), r.doc_date, tx(r.client_name), tx(r.job_number), tx(r.customer_po), Number(r.total).toFixed(2), r.balance == null ? '' : Number(r.balance).toFixed(2), st[r.status], r.paid_date || '', tx(r.paid_ref), tx(arAllWhere(r))].join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + out.join('\r\n')], { type: 'text/csv' }));
+  a.download = `invoices-${year || arToday()}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
