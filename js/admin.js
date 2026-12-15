@@ -290,6 +290,7 @@ async function _xeroRefresh(note) {
   const btns = [];
   if (st.status === 'connected') {
     btns.push(_xeroBtn('Disconnect', 'xeroDisconnect()', false));
+    btns.push(_xeroBtn('Reconnect', 'xeroConnect()', false));   // sign in again, e.g. when NUWorkspace needs a new Xero permission
     btns.push(_xeroBtn('Test connection', 'xeroTest()', true));
   } else if (st.status === 'error') {
     btns.push(_xeroBtn('Disconnect', 'xeroDisconnect()', false));
