@@ -2208,8 +2208,8 @@ function renderSchedTaskList(projId) {
 
   const EXCLUDED      = ['complete','billed','cancelled'];
   const NAME_EXCLUDE  = ['procedure','report'];  // hide tasks whose name contains these words
-  const STATUS_LABELS = { new:'New', inprogress:'In Progress', prohold:'Pro Hold', accthold:'Acct Hold' };
-  const STATUS_COLORS = { new:'#7a7a85', inprogress:'var(--green)', prohold:'var(--amber)', accthold:'var(--red)' };
+  const STATUS_LABELS = { new:'New', inprogress:'In Progress', prohold:'Pro Hold' };
+  const STATUS_COLORS = { new:'#7a7a85', inprogress:'var(--green)', prohold:'var(--amber)' };
 
   const tasks = (typeof taskStore !== 'undefined' ? taskStore : [])
     .filter(t => {

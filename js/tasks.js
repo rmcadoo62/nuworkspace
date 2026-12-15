@@ -367,7 +367,6 @@ function renderTasksPanel(projId) {
     new: {dot:'#7a7a85', label:'New'},
     inprogress: {dot:'#4caf7d', label:'In Progress'},
     prohold: {dot:'#e8a234', label:'Production Hold'},
-    accthold: {dot:'#e05c5c', label:'Accounting Hold'},
     complete: {dot:'#888899', label:'Complete'},
     cancelled: {dot:'#5b7fa6', label:'Cancelled'},
     billed:    {dot:'#c084fc', label:'Billed'},
@@ -500,10 +499,10 @@ function renderTasksPanel(projId) {
 
     const canEditTask = typeof can === 'function' ? can('edit_tasks') : true;
     const empM = (t.assignId && employees.find(e => e.id === t.assignId)) || employees.find(e => e.initials === t.assign) || {color:'#555'};
-    const statusOpts = ['new','inprogress','prohold',...(t.status==='accthold'?['accthold']:[]),'complete','cancelled']
+    const statusOpts = ['new','inprogress','prohold','complete','cancelled']
       .concat(t.status === 'billed' ? ['billed'] : [])
       .map(s => {
-        const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','accthold':'Accounting Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
+        const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
         return `<option value="${s}" ${t.status===s?'selected':''}>${labels[s]}</option>`;
       }).join('');
     // Billed tasks freeze status, price, billed date, AND completed date.
@@ -1027,7 +1026,7 @@ async function inlineSave(taskId, projId, field, value) {
   else if (field === 'completedDate') {
     // ── Completion-date-driven status (per Scott, mirrors Workfront) ──────
     // Only the New/In-Progress <-> Complete transition is automated. Every
-    // other status (Production Hold, Accounting Hold, Cancelled, Billed) is
+    // other status (Production Hold, Cancelled, Billed) is
     // untouched by date edits — those require changing the status dropdown
     // itself first, which carries its own access requirements.
     const todayStr = new Date().toISOString().slice(0,10);

@@ -156,7 +156,7 @@ function jhSection(title, n, sub) {
 }
 function jhWaitingHtml(groups) {
   if (!groups.length) return '';
-  const label = { new: 'New', inprogress: 'In Progress', prohold: 'Production Hold', accthold: 'Accounting Hold' };
+  const label = { new: 'New', inprogress: 'In Progress', prohold: 'Production Hold' };
   return jhSection('Waiting to bill', groups.length, "Nothing on these can be billed yet. To bill anyway, turn the button off on the job.") + groups.map(g => `
     <div class="jh-card">
       <div class="jh-card-h">${jhJobLink(g.projId, g.projName)}<b>${jhEsc(g.clientName)}</b><span class="jh-tag amber">${jhEsc(g.b.why)}</span>

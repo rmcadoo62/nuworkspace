@@ -825,7 +825,6 @@ const TASK_STATUS_OPTIONS = [
   { value: 'new',        label: 'New' },
   { value: 'inprogress', label: 'In Progress' },
   { value: 'prohold',    label: 'On Hold' },
-  { value: 'accthold',   label: 'Acct Hold' },
   { value: 'complete',   label: 'Complete' },
   { value: 'billed',     label: 'Billed' },
   { value: 'cancelled',  label: 'Cancelled' },

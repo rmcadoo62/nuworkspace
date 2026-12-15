@@ -117,8 +117,8 @@ function updateMyTasksNav() {
   }
 }
 
-const MT_STATUS_ORDER  = ['new', 'inprogress', 'prohold', 'accthold', 'complete', 'cancelled', 'billed'];
-const MT_STATUS_LABELS = { new: 'New', inprogress: 'In Progress', prohold: 'Production Hold', accthold: 'Accounting Hold', complete: 'Complete', cancelled: 'Cancelled', billed: 'Billed' };
+const MT_STATUS_ORDER  = ['new', 'inprogress', 'prohold', 'complete', 'cancelled', 'billed'];
+const MT_STATUS_LABELS = { new: 'New', inprogress: 'In Progress', prohold: 'Production Hold', complete: 'Complete', cancelled: 'Cancelled', billed: 'Billed' };
 // Statuses you're allowed to set FROM this page. Everything else (Accounting
 // Hold, Cancelled, Billed) must be changed from the job itself.
 const MT_EDITABLE_STATUSES = ['new', 'inprogress', 'prohold', 'complete'];
@@ -139,7 +139,7 @@ function _mtRowBg(t) {
 
 // Editable status dropdown, styled like the project task list's status pill.
 // Only the allowed statuses are offered; if the task is currently in a locked
-// status (e.g. Accounting Hold), it's shown so the value reads correctly, but
+// status (e.g. Billed), it's shown so the value reads correctly, but
 // the only changes available are the allowed ones.
 function _mtStatusSelect(t) {
   const cur = t.status || 'new';

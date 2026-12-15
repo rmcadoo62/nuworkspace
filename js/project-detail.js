@@ -3071,7 +3071,6 @@ function renderInfoTasks(projId, filter) {
     new: {dot:'#7a7a85', label:'New'},
     inprogress: {dot:'#4caf7d', label:'In Progress'},
     prohold: {dot:'#e8a234', label:'Production Hold'},
-    accthold: {dot:'#e05c5c', label:'Accounting Hold'},
     complete: {dot:'#888899', label:'Complete'},
     cancelled: {dot:'#5b7fa6', label:'Cancelled'},
     billed:    {dot:'#c084fc', label:'Billed'},
@@ -3102,10 +3101,10 @@ function renderInfoTasks(projId, filter) {
       const pLabel = {urgent:'Urgent', high:'High', medium:'Medium', low:'Low'};
       const pri = t.priority || 'medium';
       const empM = employees.find(e => e.initials === t.assign) || {color:'#555'};
-      const statusOpts = ['new','inprogress','prohold',...(t.status==='accthold'?['accthold']:[]),'complete','cancelled']
+      const statusOpts = ['new','inprogress','prohold','complete','cancelled']
         .concat(t.status === 'billed' ? ['billed'] : [])
         .map(s => {
-        const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','accthold':'Accounting Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
+        const labels = {'new':'New','inprogress':'In Progress','prohold':'Production Hold','complete':'Complete','cancelled':'Cancelled','billed':'Billed'};
         return `<option value="${s}" ${t.status===s?'selected':''}>${labels[s]}</option>`;
       }).join('');
       const billedLock = (t.status === 'billed') && !((typeof can === 'function') && can('unlock_billed'));

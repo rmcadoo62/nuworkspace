@@ -14,7 +14,7 @@ function rpToggleSort() {
 }
 
 // Reports & Procedures status filter: 'all' or 'active' (New + In Progress only,
-// hiding on-hold / acct-hold items that are parked waiting on something).
+// hiding on-hold items that are parked waiting on something).
 let rpFilter = 'all';
 function rpToggleFilter() {
   rpFilter = (rpFilter === 'all') ? 'active' : 'all';
@@ -952,7 +952,7 @@ function renderInProgressReport() {
   }
 
   // Candidates: cat 41-44, open project, not done. Then apply the per-type rule.
-  const STATUS_RANK = { new:0, prohold:1, accthold:1, inprogress:2 };
+  const STATUS_RANK = { new:0, prohold:1, inprogress:2 };
   const repTasks = taskStore
     .filter(t => openProjIds.has(t.proj) && REPORT_CATS.has(_catOf(t)) && !_isDone(t))
     // Procedures always show when open. Reports: if already started (in
@@ -1002,7 +1002,7 @@ function renderInProgressReport() {
   function rpBreakdown(list) {
     const owed = list.filter(t => t.status === 'new').length;
     const inp  = list.filter(t => t.status === 'inprogress').length;
-    const hold = list.filter(t => t.status === 'prohold' || t.status === 'accthold').length;
+    const hold = list.filter(t => t.status === 'prohold').length;
     const val  = list.reduce((s,t) => s + (t.fixedPrice||0), 0);
     const parts = [];
     if (owed) parts.push(`${owed} new`);
@@ -1037,7 +1037,6 @@ function renderInProgressReport() {
       new:        { label:'New',         bg:'rgba(232,162,52,0.16)',  fg:'#e8a234' },
       inprogress: { label:'In Progress', bg:'rgba(76,175,125,0.16)',  fg:'#4caf7d' },
       prohold:    { label:'On Hold',     bg:'rgba(122,122,133,0.16)', fg:'#9a9aa5' },
-      accthold:   { label:'Acct Hold',   bg:'rgba(122,122,133,0.16)', fg:'#9a9aa5' },
     };
     const m = map[st] || { label: st || '—', bg:'rgba(122,122,133,0.16)', fg:'#9a9aa5' };
     return `<span style="display:inline-block;padding:2px 9px;border-radius:999px;font-size:10.5px;font-weight:700;letter-spacing:.3px;background:${m.bg};color:${m.fg}">${m.label}</span>`;
@@ -1789,12 +1788,12 @@ async function renderStaleProjects() {
 
   const statusColors = {
     jobprep: '#e8a234', active: '#4caf7d', inprogress: '#4caf7d',
-    prohold: '#e05c5c', accthold: '#e05c5c', complete: '#888899',
+    prohold: '#e05c5c', complete: '#888899',
     cancelled: '#5b7fa6', billed: '#c084fc'
   };
   const statusLabels = {
     jobprep: 'Procedure', active: 'Active', inprogress: 'In Progress',
-    prohold: 'Production Hold', accthold: 'Accounting Hold',
+    prohold: 'Production Hold',
     complete: 'Complete', cancelled: 'Cancelled', billed: 'Billed'
   };
 

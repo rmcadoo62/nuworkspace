@@ -258,7 +258,7 @@ function renderDashboard() {
             });
             const rows2 = Object.values(projMap2).sort((a,b)=>((b.proj?.name||'').localeCompare(a.proj?.name||'', undefined, {numeric:true})));
             if (!rows2.length) return '<div style="padding:24px;text-align:center;color:var(--muted)">No backlog.</div>';
-            const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',cancelled:'var(--amber)',prohold:'var(--amber)',accthold:'var(--red)'};
+            const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',cancelled:'var(--amber)',prohold:'var(--amber)'};
             return '<table style="width:100%;border-collapse:collapse;font-size:12px">'+
               '<thead><tr style="border-bottom:2px solid var(--border);position:sticky;top:0;background:var(--surface)">'+
               '<th style="text-align:left;padding:8px 12px;font-size:10px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)">Project / Task</th>'+
@@ -565,7 +565,7 @@ function _renderBacklogCategory() {
     if (!tasksByCat[cat]) tasksByCat[cat] = [];
     tasksByCat[cat].push(t);
   });
-  const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',cancelled:'var(--amber)',prohold:'var(--amber)',accthold:'var(--red)'};
+  const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',cancelled:'var(--amber)',prohold:'var(--amber)'};
 
   // Filter pill (shown when a category is selected)
   const pillHtml = filterCat
@@ -1144,7 +1144,7 @@ function renderBookingReport() {
       return ((projects.find(p=>p.id===a.proj)||{}).name||'').localeCompare((projects.find(p=>p.id===b.proj)||{}).name||'');
     });
     if (!tasks.length) return `<div style="text-align:center;padding:24px;color:var(--muted);font-size:13px">No tasks for ${_monthNames[mo]} ${_curYear}.</div>`;
-    const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',billed:'#c084fc',cancelled:'var(--red)',prohold:'var(--amber)',accthold:'var(--red)'};
+    const statusColors = {new:'var(--muted)',inprogress:'var(--green)',complete:'var(--blue)',billed:'#c084fc',cancelled:'var(--red)',prohold:'var(--amber)'};
 
     // ── By Category ───────────────────────────────────────────────────────
     if (sort === 'category') {

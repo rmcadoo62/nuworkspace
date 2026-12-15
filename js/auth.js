@@ -561,10 +561,10 @@ function renderTimesheet() {
   // Build the task dropdown options for a given project id (symbol + sort + color)
   function _tsBuildTaskOptions(projId, row) {
     // Leading symbol per status — carries meaning independent of color
-    //   ○ new       ● inprogress  ⏸ prohold  ⚑ accthold
+    //   ○ new       ● inprogress  ⏸ prohold
     //   ✓ complete  $ billed      ✗ cancelled
     const STATUS_SYM = {
-      new:'○', inprogress:'●', prohold:'⏸', accthold:'⚑',
+      new:'○', inprogress:'●', prohold:'⏸',
       complete:'✓', billed:'$', cancelled:'✗'
     };
     const DONE = ['complete','billed','cancelled'];
@@ -669,7 +669,7 @@ function renderTimesheet() {
     const status = t.status || 'new';
     const color = (typeof statusColor === 'function') ? statusColor(status) : '#7a7a85';
     const lbl   = (typeof statusLabel === 'function') ? statusLabel(status) : status;
-    const STATUS_SYM = {new:'○', inprogress:'●', prohold:'⏸', accthold:'⚑', complete:'✓', billed:'$', cancelled:'✗'};
+    const STATUS_SYM = {new:'○', inprogress:'●', prohold:'⏸', complete:'✓', billed:'$', cancelled:'✗'};
     const sym = STATUS_SYM[status] || '·';
     return '<span class="ts-task-status-pill" style="background:'+color+'22;color:'+color+';border:1px solid '+color+'55">'+sym+' '+lbl+'</span>';
   }
