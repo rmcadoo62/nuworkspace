@@ -145,6 +145,7 @@ async function renderBillingQueue() {
         <button class="btn btn-ghost" style="font-size:12px;color:var(--red)" onclick="bulkMarkNoCharge()">🚫 Remove No Charge</button>
       </div>
 
+      <div id="invXeroBanner"></div>
       <div class="bq-summary">
         <div class="bq-sum-card">
           <div class="bq-sum-label">Ready to Bill</div>
@@ -179,6 +180,7 @@ async function renderBillingQueue() {
   `;
   el.querySelectorAll('input[data-bq-partial="1"]').forEach(cb => { cb.indeterminate = true; });
   bqUpdateBillAll();
+  if (typeof invLoadXeroBanner === 'function') invLoadXeroBanner();
 }
 
 // Jobs that have a Peachtree # typed: [{projId, inv, ids}] — checked tasks, or all of the job's tasks if none are checked.

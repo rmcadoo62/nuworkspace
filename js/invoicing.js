@@ -617,6 +617,18 @@ async function invDoVoid(invoiceId, projId) {
   if (!reason) { toast('⚠ Give a reason for the void'); return; }
   const btn = document.getElementById('invVoidBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Voiding…'; }
+  // In Xero already? Void it there first (the function checks month + payments).
+  const { data: row } = await sb.from('invoices').select('xero_invoice_id, xero_status').eq('id', invoiceId).maybeSingle();
+  if (row && row.xero_invoice_id && row.xero_status !== 'VOIDED') {
+    const xr = await sb.functions.invoke('xero', { body: { action: 'void_invoice_xero', invoiceId } });
+    let xerr = xr.error ? (xr.error.message || 'Xero void failed') : (xr.data && xr.data.error);
+    if (xr.error) { try { const j = await xr.error.context.json(); if (j && j.error) xerr = j.error; } catch (_) {} }
+    if (xerr) {
+      toast('⚠ ' + xerr);
+      if (btn) { btn.disabled = false; btn.textContent = 'Void Invoice'; }
+      return;
+    }
+  }
   const { data, error } = await sb.rpc('void_invoice', { p_id: invoiceId, p_reason: reason });
   if (error || !data) {
     toast('⚠ ' + ((error && error.message) || 'Void failed'));
@@ -643,4 +655,56 @@ async function invViewPdfById(invoiceId) {
   const { data, error } = await sb.from('invoices').select('pdf_path, invoice_number').eq('id', invoiceId).maybeSingle();
   if (error || !data || !data.pdf_path) { toast('⚠ No PDF saved for this invoice'); return; }
   if (typeof openPdfViewer === 'function') openPdfViewer({ bucket: 'invoices', path: data.pdf_path, filename: data.invoice_number + '.pdf', title: data.invoice_number });
+}
+
+
+// ---------------------------------------------------------------------------
+// Xero status (3b): Billing Queue banner for invoices that didn't reach Xero,
+// and In Xero / Not in Xero tags on the job's Invoicing tab.
+// ---------------------------------------------------------------------------
+async function invLoadXeroBanner() {
+  const el = document.getElementById('invXeroBanner');
+  if (!el || !sb) return;
+  const { data } = await sb.from('invoices').select('id, invoice_number, xero_push_error')
+    .eq('status', 'sent').is('xero_invoice_id', null).not('xero_push_error', 'is', null).order('invoice_number');
+  if (!data || !data.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div style="border:1px solid rgba(208,64,64,0.4);background:rgba(208,64,64,0.08);border-radius:8px;padding:10px 14px;margin-bottom:14px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <b style="color:var(--red);flex:1">&#x26A0; ${data.length} invoice${data.length !== 1 ? 's' : ''} not in Xero</b>
+      ${invCanCreate() ? `<button class="btn" id="invPushNowBtn" style="background:var(--red);color:#fff;font-size:11.5px;padding:5px 12px" onclick="invPushNow()">Push now</button>` : ''}
+    </div>
+    <ul style="margin:6px 0 0 18px;padding:0;font-size:12px;color:var(--text)">${data.map(r => `<li><b style="font-family:'JetBrains Mono',monospace">${invEsc(r.invoice_number)}</b> — ${invEsc(r.xero_push_error)}</li>`).join('')}</ul>
+  </div>`;
+}
+
+async function invPushNow() {
+  const btn = document.getElementById('invPushNowBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Pushing…'; }
+  const r = await sb.functions.invoke('xero', { body: { action: 'push_invoices' } });
+  let err = r.error ? (r.error.message || 'Push failed') : (r.data && r.data.error);
+  if (r.error) { try { const j = await r.error.context.json(); if (j && j.error) err = j.error; } catch (_) {} }
+  if (err) toast('⚠ ' + err);
+  else {
+    const s = (r.data && r.data.summary) || {};
+    toast(`Xero: ${(s.pushed || 0) + (s.linked || 0)} in, ${s.failed || 0} still failing`);
+  }
+  invLoadXeroBanner();
+}
+
+// Job Invoicing tab: <span class="ws-xero-tag" data-inv="<invoice id>"> placeholders
+async function invFillXeroTags() {
+  const tags = [...document.querySelectorAll('.ws-xero-tag[data-inv]')];
+  if (!tags.length || !sb) return;
+  const ids = [...new Set(tags.map(t => t.dataset.inv))];
+  const { data } = await sb.from('invoices').select('id, invoice_date, xero_invoice_id, xero_status, xero_push_error').in('id', ids);
+  const pushFrom = (invSettings && invSettings.xero_push_from) || '2027-01-01';
+  const pill = (txt, col, title) => `<span title="${invEsc(title || '')}" style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;border:1px solid ${col};color:${col}">${txt}</span>`;
+  (data || []).forEach(r => {
+    const html = r.xero_invoice_id
+      ? pill(r.xero_status === 'VOIDED' ? 'VOID IN XERO' : 'IN XERO', 'var(--green)')
+      : r.xero_push_error ? pill('NOT IN XERO', 'var(--red)', r.xero_push_error)
+      : (r.invoice_date < pushFrom ? pill('PEACHTREE (DEC)', 'var(--muted)', 'December invoice — goes to Xero with the open-AR import if unpaid at Dec 31')
+                                   : pill('XERO TONIGHT', 'var(--amber)', 'Goes to Xero in tonight\'s push'));
+    tags.filter(t => t.dataset.inv === r.id).forEach(t => { t.innerHTML = html; });
+  });
 }

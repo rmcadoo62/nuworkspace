@@ -20,6 +20,10 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 // function's service role can read it). The browser never sees a Xero token.
 //
 //   POST {action:'sync_contacts'} with x-cron-key: nightly client sync (pg_cron).
+//   POST {action:'push_invoices'} with x-cron-key: nightly invoice push 04:37 UTC
+//        (11:37 pm Eastern). Manually: create_invoices or manage_xero.
+//   POST {action:'void_invoice_xero', invoiceId}: voids it in Xero (needs
+//        void_invoices); the browser then calls SQL void_invoice() for Workspace.
 //
 // Later features (invoice push, bills, cash) add actions here and
 // call xeroFetch(), which handles token refresh.
@@ -89,6 +93,11 @@ const db = () => createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSessio
 // Returns the employee row if the bearer token is a real NUWorkspace login
 // whose role has manage_xero; otherwise null. Fails closed on any error.
 async function requireXeroAdmin(sb: any, req: Request) {
+  return await requireCaps(sb, req, [CAPABILITY]);
+}
+
+// Same check for any of the listed capabilities (invoice push / void).
+async function requireCaps(sb: any, req: Request, caps: string[]) {
   try {
     const auth = req.headers.get("Authorization") || "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
@@ -105,7 +114,7 @@ async function requireXeroAdmin(sb: any, req: Request) {
 
     const { data: role } = await sb.from("permission_roles")
       .select("id, capabilities").eq("id", emp.role_id).maybeSingle();
-    if (!role || !role.capabilities || role.capabilities[CAPABILITY] !== true) return null;
+    if (!role || !role.capabilities || !caps.some((k) => role.capabilities[k] === true)) return null;
     return emp;
   } catch (e) {
     console.error("auth check failed:", e);
@@ -679,6 +688,183 @@ async function actionContactIssues(sb: any) {
   return json({ needsReview: rows.map((r: any) => ({ clientId: r.id, client: r.name, xeroName: r.xero_contact_name, reason: r.xero_sync_error })) });
 }
 
+// ── Invoice push (Phase 3b, Dec 15, 2026) ───────────────────────────────────
+// Sends Workspace invoices that are Sent, dated on/after invoice_settings.
+// xero_push_from, and not yet in Xero. AUTHORISED, NoTax, Division tracking.
+// Xero does not email them (the customer already has Workspace's email).
+// Before creating, looks each number up in Xero so a run that created an
+// invoice but failed to record it never makes a duplicate.
+
+const DIVISION = { Name: "Division", Option: "Testing Operations" };
+
+function nyToday(): string {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+}
+
+async function pushInvoices(sb: any, opts: { ids?: string[] } = {}) {
+  const summary = { pushed: 0, linked: 0, failed: 0, errors: [] as { invoice: string; reason: string }[] };
+  const { data: st } = await sb.from("invoice_settings").select("xero_push_from").eq("id", 1).maybeSingle();
+  const from = st?.xero_push_from || "2999-01-01";
+
+  let q = sb.from("invoices")
+    .select("id, invoice_number, client_id, project_id, invoice_date, due_date, customer_po, total")
+    .eq("status", "sent").is("xero_invoice_id", null).gte("invoice_date", from)
+    .order("invoice_number");
+  if (opts.ids && opts.ids.length) q = q.in("id", opts.ids);
+  const { data: invs, error } = await q;
+  if (error) throw new Error(error.message);
+  if (!invs || !invs.length) return summary;
+
+  const nowIso = () => new Date().toISOString();
+  const fail = async (inv: any, msg: string) => {
+    summary.failed++;
+    summary.errors.push({ invoice: inv.invoice_number, reason: msg });
+    await sb.from("invoices").update({ xero_push_error: msg, updated_at: nowIso() }).eq("id", inv.id);
+  };
+  const ok = async (inv: any, x: any, linked: boolean) => {
+    if (linked) summary.linked++; else summary.pushed++;
+    await sb.from("invoices").update({
+      xero_invoice_id: x.InvoiceID, xero_status: x.Status, xero_pushed_at: nowIso(),
+      xero_push_error: null, amount_due: x.AmountDue ?? null, updated_at: nowIso(),
+    }).eq("id", inv.id);
+  };
+
+  const ids = invs.map((i: any) => i.id);
+  const { data: lines } = await sb.from("invoice_lines")
+    .select("invoice_id, description, amount, account_code, sort_order").in("invoice_id", ids).order("sort_order");
+
+  // Backstop: make sure each customer has a Xero contact (same-day new clients)
+  const clientIds = [...new Set(invs.map((i: any) => i.client_id).filter(Boolean))];
+  const loadClients = async () =>
+    (await sb.from("clients").select("id, name, xero_contact_id, xero_exclude").in("id", clientIds)).data || [];
+  let clients = await loadClients();
+  const missing = clients.filter((c: any) => !c.xero_contact_id && !c.xero_exclude).map((c: any) => c.id);
+  if (missing.length) {
+    try { await syncContacts(sb, { dryRun: false, clientIds: missing }); } catch (e) { console.error("ensure contacts:", e); }
+    clients = await loadClients();
+  }
+  const cmap = new Map(clients.map((c: any) => [c.id, c]));
+  const projIds = [...new Set(invs.map((i: any) => i.project_id).filter(Boolean))];
+  const { data: projs } = await sb.from("projects").select("id, name").in("id", projIds);
+  const pmap = new Map((projs || []).map((p: any) => [p.id, p.name]));
+
+  const ready: { inv: any; x: any }[] = [];
+  for (const inv of invs) {
+    const c: any = cmap.get(inv.client_id);
+    if (!c || !c.xero_contact_id) { await fail(inv, c && c.xero_exclude ? "Client is set to stay out of Xero" : "Customer has no Xero contact"); continue; }
+    const ls = (lines || []).filter((l: any) => l.invoice_id === inv.id);
+    if (!ls.length) { await fail(inv, "Invoice has no lines"); continue; }
+    const bad = ls.filter((l: any) => !l.account_code);
+    if (bad.length) { await fail(inv, "No Xero account for: " + bad.map((l: any) => l.description).join(", ")); continue; }
+    const job = pmap.get(inv.project_id);
+    const ref = [inv.customer_po ? `PO ${inv.customer_po}` : "", job ? `Job ${job}` : ""].filter(Boolean).join(" · ");
+    ready.push({ inv, x: {
+      Type: "ACCREC",
+      Contact: { ContactID: c.xero_contact_id },
+      InvoiceNumber: inv.invoice_number,
+      Reference: ref.slice(0, 255),
+      Date: inv.invoice_date,
+      DueDate: inv.due_date || inv.invoice_date,
+      Status: "AUTHORISED",
+      LineAmountTypes: "NoTax",
+      LineItems: ls.map((l: any) => ({
+        Description: String(l.description || "").slice(0, 4000) || "—",
+        Quantity: 1,
+        UnitAmount: Number(l.amount) || 0,
+        AccountCode: l.account_code,
+        TaxType: "NONE",
+        Tracking: [DIVISION],
+      })),
+    } });
+  }
+
+  for (let i = 0; i < ready.length; i += 50) {
+    const chunk = ready.slice(i, i + 50);
+    try {
+      // Already in Xero? (created by an earlier run that didn't get recorded)
+      const nums = chunk.map((r) => r.inv.invoice_number).join(",");
+      const ex = await xeroFetch(sb, `/api.xro/2.0/Invoices?InvoiceNumbers=${encodeURIComponent(nums)}&Statuses=DRAFT,SUBMITTED,AUTHORISED,PAID&summaryOnly=true`);
+      const exMap = new Map(((ex && ex.Invoices) || [])
+        .filter((x: any) => x.Type === "ACCREC").map((x: any) => [x.InvoiceNumber, x]));
+      const toSend: { inv: any; x: any }[] = [];
+      for (const r of chunk) {
+        const e: any = exMap.get(r.inv.invoice_number);
+        if (e) await ok(r.inv, e, true); else toSend.push(r);
+      }
+      if (!toSend.length) continue;
+
+      const res = await xeroFetch(sb, "/api.xro/2.0/Invoices?summarizeErrors=false", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ Invoices: toSend.map((r) => r.x) }),
+      });
+      const out = (res && res.Invoices) || [];
+      for (let k = 0; k < toSend.length; k++) {
+        const r = toSend[k];
+        const x = out.find((o: any) => o.InvoiceNumber === r.inv.invoice_number) || out[k];
+        const errs = (x && x.ValidationErrors) || [];
+        if (!x || x.HasErrors || x.StatusAttributeString === "ERROR" || errs.length || !x.InvoiceID) {
+          await fail(r.inv, errs.map((e: any) => e.Message).join("; ") || "Xero did not accept it");
+        } else {
+          await ok(r.inv, x, false);
+        }
+      }
+    } catch (e: any) {
+      for (const r of chunk) await fail(r.inv, String(e.message || e).slice(0, 500));
+    }
+  }
+  return summary;
+}
+
+async function actionPushInvoicesCron(sb: any) {
+  const c = await readConn(sb);
+  if (!c || c.status !== "connected" || !c.refresh_token) return json({ ok: true, skipped: "not connected" });
+  const r = await pushInvoices(sb);
+  return json({ ok: true, summary: r });
+}
+
+async function actionPushInvoicesManual(sb: any, body: any) {
+  const ids = Array.isArray(body.invoiceIds) ? body.invoiceIds.map(String) : undefined;
+  const r = await pushInvoices(sb, { ids });
+  return json({ ok: true, summary: r });
+}
+
+// Void in Xero. Unpaid, dated in the current month (Eastern), still AUTHORISED.
+// Workspace's own void (SQL void_invoice) is called by the browser after this.
+async function actionVoidInvoiceXero(sb: any, body: any) {
+  const id = String(body.invoiceId || "");
+  if (!id) return json({ error: "invoiceId is required" }, 400);
+  const { data: inv } = await sb.from("invoices")
+    .select("id, invoice_number, status, invoice_date, xero_invoice_id, xero_status").eq("id", id).maybeSingle();
+  if (!inv) return json({ error: "Invoice not found" }, 404);
+  if (inv.status !== "sent") return json({ error: `${inv.invoice_number} is not a sent invoice` }, 400);
+  if (String(inv.invoice_date).slice(0, 7) !== nyToday().slice(0, 7)) {
+    return json({ error: `${inv.invoice_number} is from an earlier month — use a credit memo instead of a void` }, 400);
+  }
+  if (!inv.xero_invoice_id) return json({ ok: true, notInXero: true });
+  if (inv.xero_status === "VOIDED") return json({ ok: true, alreadyVoided: true });
+
+  const cur = await xeroFetch(sb, `/api.xro/2.0/Invoices/${inv.xero_invoice_id}`);
+  const x = cur && cur.Invoices && cur.Invoices[0];
+  if (!x) return json({ error: "Not found in Xero" }, 404);
+  if (x.Status === "VOIDED") {
+    await sb.from("invoices").update({ xero_status: "VOIDED", updated_at: new Date().toISOString() }).eq("id", id);
+    return json({ ok: true, alreadyVoided: true });
+  }
+  if (Number(x.AmountPaid || 0) > 0 || Number(x.AmountCredited || 0) > 0) {
+    return json({ error: `${inv.invoice_number} has a payment or credit in Xero — it can't be voided` }, 400);
+  }
+  const res = await xeroFetch(sb, `/api.xro/2.0/Invoices/${inv.xero_invoice_id}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ Invoices: [{ InvoiceID: inv.xero_invoice_id, Status: "VOIDED" }] }),
+  });
+  const v = res && res.Invoices && res.Invoices[0];
+  if (!v || v.Status !== "VOIDED") return json({ error: "Xero did not void it" }, 502);
+  await sb.from("invoices").update({ xero_status: "VOIDED", amount_due: 0, updated_at: new Date().toISOString() }).eq("id", id);
+  return json({ ok: true });
+}
+
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 Deno.serve(async (req: Request) => {
@@ -699,6 +885,21 @@ Deno.serve(async (req: Request) => {
     if (action === "sync_contacts" && req.headers.get("x-cron-key")) {
       if (!(await cronKeyOk(sb, req))) return json({ error: "Forbidden" }, 403);
       return await actionSyncContactsCron(sb);
+    }
+
+    // Nightly invoice push from pg_cron (cron key, not a login).
+    if (action === "push_invoices" && req.headers.get("x-cron-key")) {
+      if (!(await cronKeyOk(sb, req))) return json({ error: "Forbidden" }, 403);
+      return await actionPushInvoicesCron(sb);
+    }
+    // Invoice actions for billing staff (not only Xero admins)
+    if (action === "push_invoices") {
+      if (!(await requireCaps(sb, req, ["create_invoices", CAPABILITY]))) return json({ error: "You need the Create & Send Invoices permission." }, 403);
+      return await actionPushInvoicesManual(sb, body);
+    }
+    if (action === "void_invoice_xero") {
+      if (!(await requireCaps(sb, req, ["void_invoices"]))) return json({ error: "You need the Undo / Void Invoices permission." }, 403);
+      return await actionVoidInvoiceXero(sb, body);
     }
 
     const emp = await requireXeroAdmin(sb, req);
