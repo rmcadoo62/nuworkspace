@@ -108,6 +108,7 @@ async function renderBillingQueue() {
           onkeydown="if(event.key==='Enter'||event.key==='Tab'&&!event.shiftKey){event.preventDefault();bqNextInv('${g.projId}')}"
           onfocus="this.style.borderColor='var(--blue)'" onblur="this.style.borderColor='#f59e0b'">
         <button class="btn" style="background:#c084fc;color:#fff;font-size:11.5px;padding:5px 12px" onclick="bqBillJob('${g.projId}')" title="Mark the checked tasks (or all, if none are checked) Billed under this Peachtree invoice #">Bill</button>
+        ${typeof invCanCreate === 'function' && invCanCreate() ? `<button class="btn" style="background:var(--green);color:#fff;font-size:11.5px;padding:5px 12px" onclick="invCreateForJob('${g.projId}')" title="Create a Workspace invoice (INV-) for the checked tasks, or all if none are checked — one invoice per PO">&#x1F9FE; Create Invoice</button>` : ''}
       </div>
       <table class="bq-table" style="table-layout:fixed">
         <thead><tr>

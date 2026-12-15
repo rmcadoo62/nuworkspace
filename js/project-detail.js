@@ -3399,7 +3399,8 @@ function renderInvoicingPanel(projId) {
     const dateStr = showMarkBtn
       ? (t.completedDate ? fmtShortDate(t.completedDate) : (t.due || '—'))
       : (t.billedDate    ? fmtShortDate(t.billedDate)    : (t.due || '—'));
-    const ptCell = showMarkBtn ? '' : `
+    const ptCell = showMarkBtn ? '' : (t.invoiceId ? `
+      <td style="padding:4px 8px;font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--muted)">${t.peachtreeInv||''}</td>` : `
       <td onclick="event.stopPropagation()" style="padding:4px 8px">
         <input type="text" value="${t.peachtreeInv||''}"
           placeholder="INV-"
@@ -3407,17 +3408,16 @@ function renderInvoicingPanel(projId) {
           onchange="savePeachtreeInv('${t._id}', this.value);this.style.background='var(--surface2)';this.style.borderColor='var(--border)'"
           onfocus="this.style.borderColor='var(--blue)'"
           onblur="this.style.borderColor=this.value?'var(--border)':'#f59e0b'">
-      </td>`;
+      </td>`);
     return `<tr>
       <td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.taskNum ? '<span style="font-size:10px;color:var(--muted);font-family:JetBrains Mono,monospace;margin-right:6px">#'+t.taskNum+'</span>' : ''}${t.name}</td>
-      <td><div style="display:flex;align-items:center;gap:6px"><div class="itt-av" style="background:${empM.color};width:20px;height:20px;font-size:9px">${t.assign||'?'}</div><span style="font-size:12px">${t.assign||'—'}</span></div></td>
       <td class="inv-amount" style="color:var(--green)">${fmt$(t.fixedPrice||0)}</td>
       <td style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace">${dateStr}</td>
       ${ptCell}
       <td>
         ${showMarkBtn
           ? `<button class="inv-mark-btn" onclick="markTaskBilled('${t._id}','${projId}')">Mark Billed</button>`
-          : `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="confirmUnbillTask('${t._id}','${projId}')">&#x21A9; Undo Bill</button>`}
+          : (t.invoiceId ? '' : `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="confirmUnbillTask('${t._id}','${projId}')">&#x21A9; Undo Bill</button>`)}
       </td>
     </tr>`;
   }
@@ -3449,7 +3449,7 @@ function renderInvoicingPanel(projId) {
       <div class="inv-section-title">&#x1F7E2; Complete — Ready to Bill</div>
       <table class="inv-table">
         <thead><tr>
-          <th>Task</th><th>Assignee</th><th>Price</th><th>Completed Date</th><th></th>
+          <th>Task</th><th>Price</th><th>Completed Date</th><th></th>
         </tr></thead>
         <tbody>${readyTasks.map(t => taskRow(t, true)).join('')}</tbody>
       </table>
@@ -3479,17 +3479,23 @@ function renderInvoicingPanel(projId) {
         ${sortedKeys.map(invNum => {
           const grpTasks = groups[invNum];
           const grpTotal = grpTasks.reduce((s,t) => s+(t.fixedPrice||0), 0);
+          const wsInvId = (grpTasks.find(t => t.invoiceId) || {}).invoiceId || null;   // Workspace (INV-) invoice
           return `
             <div style="margin-bottom:14px;">
               <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:8px 8px 0 0;border-bottom:none;">
                 <div style="font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);">
-                  ${invNum ? '&#x1F4CB; Peachtree Inv # <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>' : '<span style="color:var(--muted);font-style:italic">No Invoice # Assigned</span>'}
+                  ${wsInvId ? '&#x1F9FE; Workspace Invoice <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>'
+                    : invNum ? '&#x1F4CB; Peachtree Inv # <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>' : '<span style="color:var(--muted);font-style:italic">No Invoice # Assigned</span>'}
                 </div>
-                <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--green);">${fmt$(grpTotal)}</div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  ${wsInvId ? `<button class="inv-mark-btn" onclick="invViewPdfById('${wsInvId}')">&#x1F4C4; View PDF</button>` : ''}
+                  ${wsInvId && typeof invCanVoid === 'function' && invCanVoid() ? `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="invVoidPrompt('${wsInvId}','${invNum}','${projId}')">&#x26D4; Void</button>` : ''}
+                  <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--green);">${fmt$(grpTotal)}</div>
+                </div>
               </div>
               <table class="inv-table" style="opacity:.85;border-top:none;border-radius:0 0 8px 8px;overflow:hidden;">
                 <thead><tr>
-                  <th>Task</th><th>Assignee</th><th>Price</th><th>Billed Date</th><th>Peachtree Inv #</th><th></th>
+                  <th>Task</th><th>Price</th><th>Billed Date</th><th>Peachtree Inv #</th><th></th>
                 </tr></thead>
                 <tbody>${grpTasks.map(t => taskRow(t, false)).join('')}</tbody>
               </table>
@@ -3631,6 +3637,7 @@ async function showBilledAuditModal(monthKey, monthLabel) {
 function confirmUnbillTask(taskId, projId) {
   const t = taskStore.find(x => x._id === taskId);
   if (!t) return;
+  if (t.invoiceId) { toast('⚠ This task is on Workspace invoice ' + (t.peachtreeInv || '') + ' — it can\'t be un-billed here (voiding comes later)'); return; }
   showConfirmModal(
     'Remove billing from "' + t.name + '"? It will move back to Complete and be ready to re-bill.',
     () => unBillTask(taskId, projId),

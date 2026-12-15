@@ -358,7 +358,8 @@ async function loadAllData() {
       id: r.id, name: r.name||'',
       address: r.address||'', city: r.city||'', state: r.state||'',
       zip: r.zip||'', phone: r.phone||'', website: r.website||'', notes: r.notes||'',
-      accountingEmail: r.accounting_email||''
+      accountingEmail: r.accounting_email||'',
+      terms: r.terms||'Net 30', peachtreeCustomerId: r.peachtree_customer_id||''
     }));
     contactStore = contactRows.map(r => ({
       id: r.id, clientId: r.client_id||null,
@@ -556,7 +557,7 @@ async function loadClosedProject(projId) {
         budgetHours: r.budget_hours ? parseFloat(r.budget_hours) : 0,
         taskStartDate: r.task_start_date||'', completedDate: r.completed_date||'',
         billedDate: r.billed_date||'', cancelledDate: r.cancelled_date||'', quoteNum: r.quote_number||'',
-        poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'',
+        poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'', invoiceId: r.invoice_id||null,
         createdAt: r.created_at ? r.created_at.split('T')[0] : '',
         revenueType: r.revenue_type||'fixed',
         isLegacyImport: r.is_legacy_import === true,
@@ -693,7 +694,7 @@ function _mapTaskRow(r) {
     budgetHours: r.budget_hours ? parseFloat(r.budget_hours) : 0,
     taskStartDate: r.task_start_date||'', completedDate: r.completed_date||'',
     billedDate: r.billed_date||'', cancelledDate: r.cancelled_date||'', quoteNum: r.quote_number||'',
-    poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'',
+    poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'', invoiceId: r.invoice_id||null,
     createdAt: r.created_at ? r.created_at.split('T')[0] : '',
     revenueType: r.revenue_type||'fixed',
     approved: r.approved||false,
@@ -949,7 +950,7 @@ function setupRealtime() {
         budgetHours: r.budget_hours ? parseFloat(r.budget_hours) : 0,
         taskStartDate: r.task_start_date||'', completedDate: r.completed_date||'',
         billedDate: r.billed_date||'', cancelledDate: r.cancelled_date||'', quoteNum: r.quote_number||'',
-        poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'',
+        poNumber: r.po_number||'', peachtreeInv: r.peachtree_inv||'', invoiceId: r.invoice_id||null,
         createdAt: r.created_at ? r.created_at.split('T')[0] : '',
         revenueType: r.revenue_type||'fixed',
         approved: r.approved||false,
