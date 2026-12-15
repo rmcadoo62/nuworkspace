@@ -25,7 +25,12 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 //   POST {action:'void_invoice_xero', invoiceId}: voids it in Xero (needs
 //        void_invoices); the browser then calls SQL void_invoice() for Workspace.
 //
-// Later features (invoice push, bills, cash) add actions here and
+//   POST {action:'push_receipts'}: money received -> Xero. x-cron-key nightly 04:52
+//        UTC, or a login with record_payments / manage_xero (after each receipt).
+//   POST {action:'remove_receipt_xero', receiptId} / {action:'remove_credit_xero',
+//        applicationId}: takes it out of Xero; the browser then calls SQL undo.
+//
+// Later features (bills, payment sync) add actions here and
 // call xeroFetch(), which handles token refresh.
 // ============================================================================
 
@@ -48,7 +53,7 @@ const SCOPES = [
   "accounting.payments",
   "accounting.attachments",
   "accounting.settings",          // chart of accounts, tracking categories, branding
-  "accounting.banktransactions.read",
+  "accounting.banktransactions",  // money left on account (overpayments); includes read
   "accounting.reports.banksummary.read",
   "accounting.reports.aged.read",
   "accounting.reports.tenninetynine.read", // 1099 report (LEC, Leoni, M&M)
@@ -232,8 +237,14 @@ async function xeroFetch(sb: any, path: string, init: RequestInit = {}) {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const msg = (body && (body.Detail || body.Message || body.title)) || `HTTP ${res.status}`;
-    throw new Error(`Xero API ${path}: ${msg}`);
+    // Xero's real reasons sit in nested ValidationErrors
+    const why = new Set<string>();
+    const dig = (o: any) => { if (o && typeof o === "object") { for (const v of (Array.isArray(o.ValidationErrors) ? o.ValidationErrors : [])) if (v?.Message) why.add(v.Message); Object.values(o).forEach(dig); } };
+    dig(body && body.Elements);
+    const msg = [...why].join("; ") || (body && (body.Detail || body.Message || body.title)) || `HTTP ${res.status}`;
+    const err = new Error(`Xero API ${path}: ${msg}`) as any;
+    err.status = res.status;
+    throw err;
   }
   return body;
 }
@@ -725,8 +736,13 @@ async function pushInvoices(sb: any, opts: { ids?: string[] } = {}) {
     if (linked) summary.linked++; else summary.pushed++;
     await sb.from("invoices").update({
       xero_invoice_id: x.InvoiceID, xero_status: x.Status, xero_pushed_at: nowIso(),
-      xero_push_error: null, amount_due: x.AmountDue ?? null, updated_at: nowIso(),
+      xero_push_error: null, amount_due: Number(inv.total) - await paidInWorkspace(inv.id), updated_at: nowIso(),
     }).eq("id", inv.id);
+  };
+  // A payment can be logged in Workspace before the invoice reaches Xero
+  const paidInWorkspace = async (id: string) => {
+    const { data } = await sb.from("receipt_applications").select("amount").eq("invoice_id", id).is("undone_at", null);
+    return (data || []).reduce((t: number, a: any) => t + Number(a.amount), 0);
   };
 
   const ids = invs.map((i: any) => i.id);
@@ -865,6 +881,325 @@ async function actionVoidInvoiceXero(sb: any, body: any) {
   return json({ ok: true });
 }
 
+// ── Receipts → Xero (Dec 15, 2026) ──────────────────────────────────────────
+// Sends money received in Workspace (customer_receipts) to Xero, against TD Bank
+// Checking. One check on one invoice = a Payment; one check on several = one Batch
+// Payment, so it matches one bank line. Money left on account = an Overpayment;
+// using it later = an Allocation. Only receipts dated on/after xero_push_from
+// are 'pending'; earlier ones are 'skip' and never come here.
+//
+// No duplicates: a receipt is claimed before it is sent, every create carries an
+// Idempotency-Key, and xero_attempt marks a call whose answer never came back.
+// When it is set, Xero is searched for that payment before anything is re-sent.
+
+const BANK_ACCOUNT = { AccountID: "85870d5c-fdcf-4526-8d35-164e5e2f1255" }; // 1000 TD Bank Checking
+const CLAIM_MS = 5 * 60_000;
+const cents = (n: unknown) => Math.round((Number(n) || 0) * 100);
+const usd = (c: number) => "$" + (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const jsonPut = (body: unknown, key: string) => ({ method: "PUT", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify(body) });
+const jsonPost = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const isoNow = () => new Date().toISOString();
+
+// Xero dates come as "/Date(1552348800000+0000)/" or ISO
+function xeroDay(d: unknown): string {
+  const m = String(d ?? "").match(/Date\((-?\d+)/);
+  return m ? new Date(Number(m[1])).toISOString().slice(0, 10) : String(d ?? "").slice(0, 10);
+}
+
+// Take the row for this run. Returns null when someone else has it or it changed.
+async function claim(sb: any, table: string, id: string, live: (q: any) => any) {
+  const cutoff = new Date(Date.now() - CLAIM_MS).toISOString();
+  const { data, error } = await live(sb.from(table).update({ xero_claimed_at: isoNow() }).eq("id", id)
+    .or(`xero_claimed_at.is.null,xero_claimed_at.lt.${cutoff}`)).select("*");
+  if (error) throw new Error(error.message);
+  return (data && data[0]) || null;
+}
+async function save(sb: any, table: string, id: string, u: any) {
+  const { error } = await sb.from(table).update(u).eq("id", id);
+  if (error) throw new Error("Could not record it in Workspace: " + error.message);
+}
+
+const inFlight = (row: any, part: string) => String(row.xero_attempt || "").startsWith(part + ":");
+
+// Create something in Xero once. `find` looks for it when an earlier try was cut off.
+async function createOnce(sb: any, table: string, row: any, part: string, find: () => Promise<any>, make: (key: string) => Promise<any>) {
+  if (inFlight(row, part)) {
+    const hit = await find();
+    if (hit) return hit;
+  } else {
+    // A fresh key per try: Xero replays its old answer when a key is reused
+    row.xero_attempt = `${part}:${crypto.randomUUID()}`;
+    await save(sb, table, row.id, { xero_attempt: row.xero_attempt });
+  }
+  try {
+    return await make(row.xero_attempt);
+  } catch (e: any) {
+    // Xero answered and refused: nothing was created. Anything else stays marked.
+    if (e.status >= 400 && e.status < 500) { await save(sb, table, row.id, { xero_attempt: null }); row.xero_attempt = null; }
+    throw e;
+  }
+}
+
+// The Xero invoice an application pays. Sends a new INV- invoice first if needed.
+async function xeroInvoiceFor(sb: any, app: any, pushFrom: string) {
+  const table = app.invoice_id ? "invoices" : "ar_opening_items";
+  const numCol = app.invoice_id ? "invoice_number" : "doc_number";
+  const read = async () => (await sb.from(table).select("*").eq("id", app.invoice_id || app.opening_item_id).maybeSingle()).data;
+  let row = await read();
+  if (!row) throw new Error("The invoice no longer exists in Workspace");
+  const num = row[numCol];
+  if (!row.xero_invoice_id && app.invoice_id && String(row.invoice_date) >= pushFrom) {
+    const r = await pushInvoices(sb, { ids: [row.id] });
+    row = await read();
+    if (!row.xero_invoice_id) throw new Error(`${num} could not be sent to Xero first: ${r.errors[0]?.reason || "no reason given"}`);
+  }
+  let x: any;
+  if (row.xero_invoice_id) {
+    x = (await xeroFetch(sb, `/api.xro/2.0/Invoices/${row.xero_invoice_id}`))?.Invoices?.[0];
+  } else {
+    const b = await xeroFetch(sb, `/api.xro/2.0/Invoices?InvoiceNumbers=${encodeURIComponent(num)}&Statuses=DRAFT,SUBMITTED,AUTHORISED,PAID`);
+    const hits = (b?.Invoices || []).filter((i: any) => i.Type === "ACCREC" && i.InvoiceNumber === num);
+    if (hits.length > 1) throw new Error(`Xero has ${hits.length} invoices numbered ${num}`);
+    x = hits[0];
+    if (x) await save(sb, table, row.id, { xero_invoice_id: x.InvoiceID });
+  }
+  if (!x) throw new Error(`${num} is not in Xero yet`);
+  if (x.Status === "DRAFT" || x.Status === "SUBMITTED") throw new Error(`${num} is still a draft in Xero. Approve it there first`);
+  if (x.Status !== "AUTHORISED" && x.Status !== "PAID") throw new Error(`${num} is ${x.Status} in Xero`);
+  return { num, x, invoiceId: app.invoice_id as string | null };
+}
+
+// Is this Xero id already recorded on some Workspace receipt?
+async function idUsed(sb: any, table: string, col: string, id: string) {
+  const { data } = await sb.from(table).select("id").eq(col, id);
+  return !!(data && data.length);
+}
+// The payment on an invoice that matches what we were sending
+async function findPayment(sb: any, inv: any, amount: unknown, day: string) {
+  for (const p of inv.x.Payments || []) {
+    if (cents(p.Amount) !== cents(amount) || xeroDay(p.Date) !== day) continue;
+    if (await idUsed(sb, "receipt_applications", "xero_id", p.PaymentID)) continue;
+    const full = (await xeroFetch(sb, `/api.xro/2.0/Payments/${p.PaymentID}`))?.Payments?.[0];
+    if (full && full.Status !== "DELETED") return full;
+  }
+  return null;
+}
+async function markInvoicePaid(sb: any, inv: any, amount: unknown) {
+  if (inv.invoiceId) await save(sb, "invoices", inv.invoiceId, { xero_status: cents(inv.x.AmountDue) <= cents(amount) ? "PAID" : "AUTHORISED", xero_synced_at: isoNow() });
+}
+const batchIdOf = (p: any) => p.BatchPaymentID || p.BatchPayment?.BatchPaymentID || null;
+
+async function pushOneReceipt(sb: any, r: any, pushFrom: string) {
+  const { data: apps } = await sb.from("receipt_applications").select("*").eq("receipt_id", r.id).eq("from_credit", false).is("undone_at", null).order("created_at");
+  const list = apps || [];
+  const ref = `${r.method === "check" ? "Check" : "Wire"}${r.reference ? " " + r.reference : ""}`;
+  const day = String(r.received_date);
+
+  // 1. The part that pays invoices
+  if (list.length && !r.xero_id) {
+    const invs = [];
+    for (const a of list) invs.push(await xeroInvoiceFor(sb, a, pushFrom));
+    const part = "payment";
+    const retry = inFlight(r, part);
+    if (!retry) for (let i = 0; i < list.length; i++) {
+      if (cents(invs[i].x.AmountDue) < cents(list[i].amount)) throw new Error(`${invs[i].num} has only ${usd(cents(invs[i].x.AmountDue))} due in Xero`);
+    }
+    const find = async () => {
+      const got = [];
+      for (let i = 0; i < list.length; i++) got.push(await findPayment(sb, invs[i], list[i].amount, day));
+      if (got.every((g) => !g)) return null;
+      const b = got[0] && batchIdOf(got[0]);
+      if (got.some((g) => !g) || (list.length > 1 && (!b || got.some((g) => batchIdOf(g) !== b)))) {
+        throw new Error("An earlier try was cut off and Xero shows only part of it. Check these invoices in Xero");
+      }
+      return { id: list.length > 1 ? b : got[0].PaymentID, pays: got };
+    };
+    const make = async (key: string) => {
+      if (list.length === 1) {
+        const p = (await xeroFetch(sb, "/api.xro/2.0/Payments", jsonPut({ Payments: [{ Invoice: { InvoiceID: invs[0].x.InvoiceID }, Account: BANK_ACCOUNT, Date: day, Amount: Number(list[0].amount), Reference: ref }] }, key)))?.Payments?.[0];
+        if (!p?.PaymentID) throw new Error("Xero did not return a payment");
+        return { id: p.PaymentID, pays: [p] };
+      }
+      const b = (await xeroFetch(sb, "/api.xro/2.0/BatchPayments", jsonPut({ BatchPayments: [{ Account: BANK_ACCOUNT, Date: day, Reference: ref, Details: ref.slice(0, 18),
+        Payments: list.map((a: any, i: number) => ({ Invoice: { InvoiceID: invs[i].x.InvoiceID }, Amount: Number(a.amount), Reference: ref })) }] }, key)))?.BatchPayments?.[0];
+      if (!b?.BatchPaymentID) throw new Error("Xero did not return a batch payment");
+      return { id: b.BatchPaymentID, pays: list.map((_: any, i: number) => (b.Payments || []).find((p: any) => p.Invoice?.InvoiceID === invs[i].x.InvoiceID)) };
+    };
+    const done = await createOnce(sb, "customer_receipts", r, part, find, make);
+    await save(sb, "customer_receipts", r.id, { xero_id: done.id, xero_is_batch: list.length > 1, xero_attempt: null });
+    r.xero_id = done.id; r.xero_attempt = null;
+    for (let i = 0; i < list.length; i++) {
+      await save(sb, "receipt_applications", list[i].id, { xero_status: "posted", xero_id: done.pays[i]?.PaymentID || null, xero_error: null });
+      await markInvoicePaid(sb, invs[i], list[i].amount);
+    }
+  }
+
+  // 2. The part left on account
+  const extra = cents(r.amount) - list.reduce((s: number, a: any) => s + cents(a.amount), 0);
+  if (extra > 0 && !r.xero_overpayment_id) {
+    const conn = await readConn(sb);
+    if (!String(conn?.scopes || "").split(" ").includes("accounting.banktransactions")) {
+      throw new Error("Money on account needs one more Xero permission. Click Reconnect in Setup > Xero Connection");
+    }
+    const { data: c } = await sb.from("clients").select("id, name, xero_contact_id, xero_exclude").eq("id", r.client_id).maybeSingle();
+    if (!c?.xero_contact_id) throw new Error("Customer has no Xero contact");
+    const find = async () => {
+      const all = (await xeroFetch(sb, `/api.xro/2.0/Overpayments?where=${encodeURIComponent(`Contact.ContactID==Guid("${c.xero_contact_id}")`)}`))?.Overpayments || [];
+      for (const o of all) {
+        if (o.Type !== "RECEIVE-OVERPAYMENT" || o.Status === "VOIDED" || cents(o.Total) !== extra || xeroDay(o.Date) !== day) continue;
+        if (!(await idUsed(sb, "customer_receipts", "xero_overpayment_id", o.OverpaymentID))) return { OverpaymentID: o.OverpaymentID };
+      }
+      return null;
+    };
+    const t = await createOnce(sb, "customer_receipts", r, "overpayment", find, async (key) => {
+      const x = (await xeroFetch(sb, "/api.xro/2.0/BankTransactions", jsonPut({ BankTransactions: [{ Type: "RECEIVE-OVERPAYMENT", Contact: { ContactID: c.xero_contact_id }, BankAccount: BANK_ACCOUNT,
+        Date: day, LineAmountTypes: "NoTax", LineItems: [{ Description: `On account - ${ref}`, Quantity: 1, UnitAmount: extra / 100 }] }] }, key)))?.BankTransactions?.[0];
+      if (!x?.OverpaymentID) throw new Error("Xero did not return an overpayment");
+      return x;
+    });
+    await save(sb, "customer_receipts", r.id, { xero_overpayment_id: t.OverpaymentID, xero_bank_txn_id: t.BankTransactionID || null, xero_attempt: null });
+  }
+  await save(sb, "customer_receipts", r.id, { xero_status: "posted", xero_error: null, xero_pushed_at: isoNow() });
+}
+
+// Money already on account (or a credit brought over from Peachtree) used on an invoice
+async function pushOneCredit(sb: any, a: any, pushFrom: string) {
+  let base: string, srcId: string;
+  if (a.receipt_id) {
+    const { data: r } = await sb.from("customer_receipts").select("*").eq("id", a.receipt_id).maybeSingle();
+    if (!r?.xero_overpayment_id) throw new Error("The money on account is not in Xero yet");
+    base = "Overpayments"; srcId = r.xero_overpayment_id;
+  } else {
+    const { data: o } = await sb.from("ar_opening_items").select("*").eq("id", a.credit_item_id).maybeSingle();
+    if (!o?.xero_invoice_id) throw new Error("This Peachtree credit is not in Xero yet");
+    base = "CreditNotes"; srcId = o.xero_invoice_id;
+  }
+  const inv = await xeroInvoiceFor(sb, a, pushFrom);
+  const day = String(a.applied_date);
+  if (!inFlight(a, "allocation") && cents(inv.x.AmountDue) < cents(a.amount)) throw new Error(`${inv.num} has only ${usd(cents(inv.x.AmountDue))} due in Xero`);
+  const path = `/api.xro/2.0/${base}/${srcId}`;
+  const find = async () => {
+    const src = (await xeroFetch(sb, path))?.[base]?.[0];
+    for (const l of src?.Allocations || []) {
+      if (l.IsDeleted || l.Invoice?.InvoiceID !== inv.x.InvoiceID || cents(l.Amount) !== cents(a.amount) || xeroDay(l.Date) !== day) continue;
+      if (l.AllocationID && !(await idUsed(sb, "receipt_applications", "xero_id", l.AllocationID))) return l;
+    }
+    return null;
+  };
+  const got = await createOnce(sb, "receipt_applications", a, "allocation", find, async (key) => {
+    const all = (await xeroFetch(sb, `${path}/Allocations`, jsonPut({ Allocations: [{ Invoice: { InvoiceID: inv.x.InvoiceID }, Amount: Number(a.amount), Date: day }] }, key)))?.Allocations || [];
+    const one = all.find((l: any) => l.AllocationID && l.Invoice?.InvoiceID === inv.x.InvoiceID && cents(l.Amount) === cents(a.amount)) || all[0];
+    return one?.AllocationID ? one : ((await find()) || {});
+  });
+  await save(sb, "receipt_applications", a.id, { xero_status: "posted", xero_id: got.AllocationID || null, xero_error: null, xero_attempt: null });
+  await markInvoicePaid(sb, inv, a.amount);
+}
+
+async function pushReceipts(sb: any) {
+  const summary = { sent: 0, failed: 0, errors: [] as { what: string; reason: string }[] };
+  const { data: st } = await sb.from("invoice_settings").select("xero_push_from").eq("id", 1).maybeSingle();
+  const pushFrom = st?.xero_push_from || "2999-01-01";
+
+  // Taken out of Xero for an undo that never finished: send it again
+  await sb.from("customer_receipts").update({ xero_status: "pending" }).eq("status", "posted").eq("xero_status", "removed")
+    .lt("xero_pushed_at", new Date(Date.now() - 2 * CLAIM_MS).toISOString());
+  await sb.from("receipt_applications").update({ xero_status: "pending" }).eq("from_credit", true).eq("xero_status", "removed").is("undone_at", null)
+    .lt("xero_claimed_at", new Date(Date.now() - 2 * CLAIM_MS).toISOString());
+
+  const run = async (table: string, rows: any[], live: (q: any) => any, one: (row: any) => Promise<void>) => {
+    for (const row of rows || []) {
+      const r = await claim(sb, table, row.id, live);
+      if (!r) continue;
+      try {
+        await one(r);
+        summary.sent++;
+      } catch (e: any) {
+        const reason = String(e.message || e).replace(/^Xero API \S+: /, "").slice(0, 500);
+        summary.failed++; summary.errors.push({ what: r.reference || table, reason });
+        await sb.from(table).update({ xero_error: reason }).eq("id", r.id);
+      } finally {
+        await sb.from(table).update({ xero_claimed_at: null }).eq("id", r.id);
+      }
+    }
+  };
+  const { data: recs, error } = await sb.from("customer_receipts").select("id").eq("status", "posted").eq("xero_status", "pending").order("received_date").order("created_at");
+  if (error) throw new Error(error.message);
+  await run("customer_receipts", recs, (q) => q.eq("status", "posted").eq("xero_status", "pending"), (r) => pushOneReceipt(sb, r, pushFrom));
+  const { data: creds, error: e2 } = await sb.from("receipt_applications").select("id").eq("from_credit", true).eq("xero_status", "pending").is("undone_at", null).order("created_at");
+  if (e2) throw new Error(e2.message);
+  await run("receipt_applications", creds, (q) => q.eq("xero_status", "pending").is("undone_at", null), (a) => pushOneCredit(sb, a, pushFrom));
+  return summary;
+}
+
+async function actionPushReceipts(sb: any) {
+  const c = await readConn(sb);
+  if (!c || c.status !== "connected" || !c.refresh_token) return json({ ok: true, skipped: "not connected" });
+  return json({ ok: true, summary: await pushReceipts(sb) });
+}
+
+// Take an applied credit out of Xero
+async function removeAllocation(sb: any, a: any) {
+  if (a.xero_attempt) throw new Error("An earlier send was cut off. Click Send to Xero again first, then undo");
+  if (a.xero_status !== "posted") return;
+  if (!a.xero_id) throw new Error("Remove this credit from the invoice in Xero by hand. Workspace has no record of its Xero number");
+  let base = "CreditNotes", srcId = "";
+  if (a.receipt_id) {
+    base = "Overpayments";
+    srcId = (await sb.from("customer_receipts").select("*").eq("id", a.receipt_id).maybeSingle()).data?.xero_overpayment_id;
+  } else srcId = (await sb.from("ar_opening_items").select("*").eq("id", a.credit_item_id).maybeSingle()).data?.xero_invoice_id;
+  const src = (await xeroFetch(sb, `/api.xro/2.0/${base}/${srcId}`))?.[base]?.[0];
+  if ((src?.Allocations || []).some((l: any) => l.AllocationID === a.xero_id && !l.IsDeleted)) {
+    await xeroFetch(sb, `/api.xro/2.0/${base}/${srcId}/Allocations/${a.xero_id}`, { method: "DELETE" });
+  }
+  await save(sb, "receipt_applications", a.id, { xero_status: "removed", xero_id: null, xero_claimed_at: isoNow() });
+  if (a.invoice_id) await save(sb, "invoices", a.invoice_id, { xero_status: "AUTHORISED" });
+}
+
+// Before an undo: take the receipt out of Xero. Refused once it is reconciled.
+async function actionRemoveReceiptXero(sb: any, body: any) {
+  const id = String(body.receiptId || "");
+  const r = id && await claim(sb, "customer_receipts", id, (q) => q.eq("status", "posted"));
+  if (!r) return json({ error: "That receipt is being sent to Xero right now, or was already undone. Try again in a minute." }, 409);
+  try {
+    if (r.xero_attempt) return json({ error: "An earlier send to Xero was cut off. Click Send to Xero first, then undo." }, 409);
+    const { data: apps } = await sb.from("receipt_applications").select("*").eq("receipt_id", id).is("undone_at", null);
+    const payPath = r.xero_is_batch ? "BatchPayments" : "Payments";
+    const pay = r.xero_id ? (await xeroFetch(sb, `/api.xro/2.0/${payPath}/${r.xero_id}`))?.[payPath]?.[0] : null;
+    const txn = r.xero_bank_txn_id ? (await xeroFetch(sb, `/api.xro/2.0/BankTransactions/${r.xero_bank_txn_id}`))?.BankTransactions?.[0] : null;
+    // Check everything before changing anything
+    if (pay?.IsReconciled || txn?.IsReconciled) return json({ error: "This receipt is already reconciled to the bank in Xero. Unreconcile it there first, then undo." }, 400);
+    if (r.xero_overpayment_id && !txn) return json({ error: "Workspace has no record of the on-account part's bank entry. Remove it in Xero by hand, then tell Russ." }, 400);
+
+    for (const a of (apps || []).filter((x: any) => x.from_credit)) await removeAllocation(sb, a);
+    if (r.xero_overpayment_id) {
+      if (txn.Status !== "DELETED" && txn.Status !== "VOIDED") {
+        try { await xeroFetch(sb, `/api.xro/2.0/BankTransactions/${r.xero_bank_txn_id}`, jsonPost({ BankTransactions: [{ BankTransactionID: r.xero_bank_txn_id, Status: "DELETED" }] })); }
+        catch (e: any) { return json({ error: `Xero would not remove the money on account (${String(e.message || e).replace(/^Xero API \S+: /, "")}). Delete that overpayment in Xero, then click Undo again.` }, 400); }
+      }
+      await save(sb, "customer_receipts", id, { xero_overpayment_id: null, xero_bank_txn_id: null, xero_status: "pending" });
+    }
+    if (r.xero_id) {
+      if (pay && pay.Status !== "DELETED") await xeroFetch(sb, `/api.xro/2.0/${payPath}/${r.xero_id}`, jsonPost(r.xero_is_batch ? { Status: "DELETED" } : { Payments: [{ Status: "DELETED" }] }));
+      for (const a of (apps || []).filter((x: any) => !x.from_credit)) {
+        await save(sb, "receipt_applications", a.id, { xero_status: "pending", xero_id: null });
+        if (a.invoice_id) await save(sb, "invoices", a.invoice_id, { xero_status: "AUTHORISED" });
+      }
+    }
+    await save(sb, "customer_receipts", id, { xero_id: null, xero_is_batch: false, xero_status: "removed", xero_error: null, xero_pushed_at: isoNow() });
+    return json({ ok: true });
+  } finally {
+    await sb.from("customer_receipts").update({ xero_claimed_at: null }).eq("id", id);
+  }
+}
+
+async function actionRemoveCreditXero(sb: any, body: any) {
+  const id = String(body.applicationId || "");
+  const a = id && await claim(sb, "receipt_applications", id, (q) => q.eq("from_credit", true).is("undone_at", null));
+  if (!a) return json({ error: "That credit is being sent to Xero right now, or was already undone. Try again in a minute." }, 409);
+  try { await removeAllocation(sb, a); return json({ ok: true }); }
+  finally { await sb.from("receipt_applications").update({ xero_claimed_at: null }).eq("id", id).neq("xero_status", "removed"); }
+}
+
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 Deno.serve(async (req: Request) => {
@@ -900,6 +1235,18 @@ Deno.serve(async (req: Request) => {
     if (action === "void_invoice_xero") {
       if (!(await requireCaps(sb, req, ["void_invoices"]))) return json({ error: "You need the Undo / Void Invoices permission." }, 403);
       return await actionVoidInvoiceXero(sb, body);
+    }
+
+    // Receipts: nightly from pg_cron, or whoever receives money
+    if (action === "push_receipts" && req.headers.get("x-cron-key")) {
+      if (!(await cronKeyOk(sb, req))) return json({ error: "Forbidden" }, 403);
+      return await actionPushReceipts(sb);
+    }
+    if (action === "push_receipts" || action === "remove_receipt_xero" || action === "remove_credit_xero") {
+      if (!(await requireCaps(sb, req, ["record_payments", CAPABILITY]))) return json({ error: "You need the Receive Money permission." }, 403);
+      if (action === "remove_receipt_xero") return await actionRemoveReceiptXero(sb, body);
+      if (action === "remove_credit_xero") return await actionRemoveCreditXero(sb, body);
+      return await actionPushReceipts(sb);
     }
 
     const emp = await requireXeroAdmin(sb, req);

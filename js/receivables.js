@@ -12,6 +12,8 @@
 // which works balances out from the payments. All money is written by SQL
 // functions (receive_money / apply_credit / undo_receipt / undo_credit); this
 // file never changes a balance itself and reloads after every save.
+// Xero (2026-12-15h_receipts_to_xero.sql, xero edge function): each receipt dated
+// Jan 1, 2027 or later is sent right after it is saved, and again nightly if it failed.
 // Aging is by invoice date.
 //
 // Permissions: view_receivables = look only; record_payments = look, receive,
@@ -98,7 +100,7 @@ async function arAll(make) {           // past the 1,000-row limit
 
 async function arReload() {
   try {
-    const what = 'id,amount,applied_date,from_credit,undone_at,invoices(invoice_number),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number)';
+    const what = 'id,amount,applied_date,from_credit,undone_at,xero_status,xero_error,xero_attempt,invoices(invoice_number),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number)';
     const [items, notes, rec, cred] = await Promise.all([
       arAll(() => sb.from('ar_open_items').select('*').order('client_name').order('doc_date').order('doc_number').order('item_id')),
       arAll(() => sb.from('ar_notes').select('*').order('note_date', { ascending: false }).order('created_at', { ascending: false }).order('id')),
@@ -136,9 +138,58 @@ function arRender() {
       ${arTab === 'aging' ? '<button class="btn btn-ghost" onclick="arPrint()">Print</button>' : ''}
       ${arCanReceive() ? '<button class="btn ar-btn-green" onclick="arReceive()">Receive Money</button>' : ''}
     </div>
+    <div id="arXero">${arXeroBanner()}</div>
     <div id="arList"></div>`;
   arRenderList();
 }
+// ---------------------------------------------------------------------------
+// Xero
+// ---------------------------------------------------------------------------
+function arXeroRows() {
+  return arReceipts.filter(r => r.status === 'posted').flatMap(r => [r, ...(r.receipt_applications || []).filter(a => a.from_credit && !a.undone_at)])
+    .concat(arCredits.filter(a => !a.undone_at)).filter(x => x.xero_status === 'pending');
+}
+function arXeroBanner() {
+  const bad = arXeroRows().filter(x => x.xero_error);
+  if (!bad.length) return '';
+  return `<div class="ar-xbar"><div style="flex:1"><b>${bad.length} receipt${bad.length !== 1 ? 's' : ''} not in Xero yet</b>
+    ${[...new Set(bad.map(x => x.xero_error))].slice(0, 4).map(e => `<div>${arEsc(e)}</div>`).join('')}</div>
+    ${arCanReceive() ? '<button class="btn ar-btn-sm" id="arXeroBtn" style="background:var(--red);color:#fff" onclick="arPushXero(true)">Send to Xero</button>' : ''}</div>`;
+}
+function arXeroTag(x) {
+  if (x.status === 'undone' || x.undone_at) return '';
+  if (x.xero_status === 'posted') return '<span class="ar-neg">In Xero</span>';
+  if (x.xero_status === 'skip') return '<span class="ar-sub">December, not sent</span>';
+  return x.xero_error ? `<span class="ar-late">Not in Xero</span><div class="ar-sub">${arEsc(x.xero_error)}</div>` : '<span class="ar-sub">Sending</span>';
+}
+// Calls the xero edge function. Returns { data } or { error: text }.
+async function arXeroCall(body) {
+  try {
+    const r = await sb.functions.invoke('xero', { body });
+    if (r.error) {
+      let m = r.error.message || 'Xero did not answer';
+      try { const j = await r.error.context.json(); if (j && j.error) m = j.error; } catch (_) {}
+      return { error: m };
+    }
+    return r.data && r.data.error ? { error: r.data.error } : { data: r.data || {} };
+  } catch (e) { return { error: e.message || 'Xero did not answer' }; }
+}
+let arPushing = false;
+async function arPushXero(asked) {
+  if (arPushing || !arCanReceive() || !arXeroRows().length) return;
+  arPushing = true;
+  const b = document.getElementById('arXeroBtn');
+  if (b) { b.disabled = true; b.textContent = 'Sending…'; }
+  const r = await arXeroCall({ action: 'push_receipts' });
+  arPushing = false;
+  const sum = (r.data && r.data.summary) || {};
+  if (r.error) toast('⚠ Saved in Workspace, but not sent to Xero: ' + r.error);
+  else if (r.data.skipped) toast('⚠ Saved in Workspace. Xero is not connected');
+  else if (sum.failed) toast(`⚠ ${sum.failed} receipt${sum.failed !== 1 ? 's' : ''} not in Xero yet. The reason is at the top of Receivables`);
+  else if (asked) toast('✓ Sent to Xero');
+  await arReload();
+}
+
 function arSetTab(t) { arTab = t; arRender(); }
 function arRenderList() {
   const el = document.getElementById('arList');
@@ -228,7 +279,7 @@ function arAgingHtml() {
 }
 
 function arAppsText(list) {
-  return list.map(a => `<span class="ar-doc">${arEsc((a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number) || 'invoice')}</span> ${arFmt(arC(a.amount))}${a.from_credit ? ' <span class="ar-sub">(from on account)</span>' : ''}`).join('<br>');
+  return list.map(a => `<span class="ar-doc">${arEsc((a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number) || 'invoice')}</span> ${arFmt(arC(a.amount))}${a.from_credit ? ` <span class="ar-sub">(from on account)</span>${a.undone_at ? '' : `${arCanReceive() ? ` <button class="ar-link" onclick="arUndo('credit','${a.id}')">Undo</button>` : ''}${a.xero_status === 'pending' && a.xero_error ? ' <span class="ar-sub ar-late">not in Xero</span>' : ''}`}` : ''}`).join('<br>');
 }
 function arReceiptsHtml() {
   const q = arSearch.trim().toLowerCase();
@@ -241,7 +292,7 @@ function arReceiptsHtml() {
       find: [name, r.reference, r.method, r.notes, arFmt(arC(r.amount)), ...apps.map(a => (a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number))].join(' ').toLowerCase(),
       html: `<td>${arDate(r.received_date)}</td><td>${arEsc(name)}</td><td>${r.method === 'check' ? 'Check' : 'Wire'} ${arEsc(r.reference || '')}${r.notes ? `<div class="ar-sub">${arEsc(r.notes)}</div>` : ''}</td>
         <td class="n">${arFmt(arC(r.amount))}</td><td>${arAppsText(apps)}${left > 0 && r.status !== 'undone' ? `${apps.length ? '<br>' : ''}On account ${arFmt(left)}` : ''}</td>
-        <td class="keep">${arEsc(arWho(r.created_by_email))}${r.xero_error ? `<div class="ar-sub ar-late">Not in Xero: ${arEsc(r.xero_error)}</div>` : ''}</td>
+        <td class="keep">${arEsc(arWho(r.created_by_email))}</td><td class="keep">${arXeroTag(r)}</td>
         <td class="keep">${r.status === 'undone' ? `Undone: ${arEsc(r.undo_reason || '')}` : arCanReceive() ? `<button class="ar-link" onclick="arUndo('receipt','${r.id}')">Undo</button>` : ''}</td>`,
     };
   }).concat(arCredits.map(a => {
@@ -250,14 +301,14 @@ function arReceiptsHtml() {
       date: a.applied_date, undone: !!a.undone_at,
       find: [name, a.credit && a.credit.doc_number, (a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number)].join(' ').toLowerCase(),
       html: `<td>${arDate(a.applied_date)}</td><td>${arEsc(name)}</td><td>Credit ${arEsc((a.credit && a.credit.doc_number) || '')}</td><td class="n">${arFmt(arC(a.amount))}</td>
-        <td>${arAppsText([{ ...a, from_credit: false }])}</td><td class="keep">${arEsc(arWho(a.created_by_email))}</td>
+        <td>${arAppsText([{ ...a, from_credit: false }])}</td><td class="keep">${arEsc(arWho(a.created_by_email))}</td><td class="keep">${arXeroTag(a)}</td>
         <td class="keep">${a.undone_at ? `Undone: ${arEsc(a.undo_reason || '')}` : arCanReceive() ? `<button class="ar-link" onclick="arUndo('credit','${a.id}')">Undo</button>` : ''}</td>`,
     };
   })).filter(r => !q || r.find.includes(q)).sort((a, b) => b.date.localeCompare(a.date));
   if (!rows.length) return `<div class="ar-empty">${q ? 'No receipts match that search.' : 'No money logged yet.'}</div>`;
   return `<div class="ar-cust"><div class="ar-scroll"><table class="ar-table">
-    <colgroup><col style="width:80px"><col style="width:210px"><col style="width:180px"><col style="width:110px"><col style="width:220px"><col style="width:130px"><col></colgroup>
-    <thead><tr><th>Received</th><th>Customer</th><th>Payment</th><th class="n">Amount</th><th>Paid</th><th>Logged by</th><th></th></tr></thead>
+    <colgroup><col style="width:80px"><col style="width:190px"><col style="width:150px"><col style="width:105px"><col style="width:230px"><col style="width:115px"><col style="width:150px"><col></colgroup>
+    <thead><tr><th>Received</th><th>Customer</th><th>Payment</th><th class="n">Amount</th><th>Paid</th><th>Logged by</th><th>Xero</th><th></th></tr></thead>
     <tbody>${rows.map(r => `<tr class="${r.undone ? 'ar-undone' : ''}">${r.html}</tr>`).join('')}</tbody></table></div></div>`;
 }
 
@@ -450,6 +501,7 @@ async function arSave() {
   toast(data && data.already_saved ? '✓ That receipt was already saved. Check it on the Receipts tab'
     : `✓ ${cr ? 'Credit applied' : '$' + arFmt(got) + ' received'}${paid ? ` · ${paid} invoice${paid !== 1 ? 's' : ''} paid` : ''}`);
   await arReload();
+  arPushXero();
 }
 
 // ---------------------------------------------------------------------------
@@ -467,10 +519,17 @@ async function arDoUndo(kind, id) {
   const why = document.getElementById('arWhy').value.trim(), err = document.getElementById('arErr');
   if (!why) { err.textContent = 'Give a reason.'; return; }
   const b = document.getElementById('arUndoBtn'); b.disabled = true;
+  // In Xero already? Take it out there first (refused once it is reconciled to the bank)
+  const row = kind === 'receipt' ? arReceipts.find(x => x.id === id) : arReceipts.flatMap(x => x.receipt_applications || []).concat(arCredits).find(x => x.id === id);
+  if (row && (row.xero_status === 'posted' || row.xero_id || row.xero_overpayment_id || row.xero_attempt)) {
+    b.textContent = 'Removing from Xero…';
+    const x = await arXeroCall(kind === 'receipt' ? { action: 'remove_receipt_xero', receiptId: id } : { action: 'remove_credit_xero', applicationId: id });
+    if (x.error) { err.textContent = x.error; b.disabled = false; b.textContent = 'Undo'; return; }
+  }
   const { error } = kind === 'receipt'
     ? await sb.rpc('undo_receipt', { p_id: id, p_reason: why })
     : await sb.rpc('undo_credit', { p_application_id: id, p_reason: why });
-  if (error) { err.textContent = error.message || 'Could not undo.'; b.disabled = false; return; }
+  if (error) { err.textContent = error.message || 'Could not undo.'; b.disabled = false; b.textContent = 'Undo'; return; }
   arClose(); toast('✓ Undone'); await arReload();
 }
 

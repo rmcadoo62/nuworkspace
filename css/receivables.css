@@ -68,3 +68,4 @@
 .ar-note{border-bottom:1px solid var(--border);padding:8px 0;font-size:13px;display:flex;gap:10px;}
 .ar-note:last-child{border-bottom:none;}
 @media(max-width:760px){.ar-form{grid-template-columns:1fr 1fr;}.ar-totals{flex-wrap:wrap;}.ar-tot{flex:1 0 33%;}}
+.ar-xbar{display:flex;gap:14px;align-items:flex-start;border:1px solid rgba(208,64,64,.4);background:rgba(208,64,64,.07);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:13px;line-height:1.5;color:var(--text);}
