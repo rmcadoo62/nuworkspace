@@ -883,6 +883,10 @@ function guardStatusChange(t, newStatus) {
   if (!t) return true;
   const cur = t.status;
   if (cur === newStatus) return true;
+  if (t.invoiceId) {   // on a Workspace invoice (INV-): locked for everyone
+    if (typeof toast === 'function') toast('🔒 This task is on invoice ' + (t.peachtreeInv || '(Workspace)') + '. Void the invoice first.', 'error');
+    return false;
+  }
   if (cur === 'billed') {
     const privileged = (typeof can === 'function') && can('unlock_billed');
     if (!privileged) {
@@ -895,6 +899,55 @@ function guardStatusChange(t, newStatus) {
     return confirm('This task is marked complete. Change its status?');
   }
   return true;
+}
+
+// ── Billed price guard (Dec 15, 2026) ─────────────────────────────────────
+// Every path that can change a task's price or No Charge setting asks this
+// first (inline price cell and the Edit Task window). Returns true if the
+// change may proceed.
+//   • On a Workspace invoice (INV-): locked for everyone. Void the invoice.
+//   • Billed in Peachtree: only `unlock_billed` may change it, after a warning
+//     that names the invoice and the amount.
+function guardBilledPrice(t, newPrice, newRevenueType) {
+  if (!t || (t.status !== 'billed' && !t.invoiceId)) return true;
+  const money  = n => '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const oldP   = Number(t.fixedPrice) || 0;
+  const newP   = Number(newPrice) || 0;
+  const oldNC  = t.revenueType === 'nocharge';
+  const newNC  = newRevenueType === 'nocharge';
+  if (oldP === newP && oldNC === newNC) return true;
+  const inv = String(t.peachtreeInv || '').trim();
+  if (t.invoiceId) {
+    if (typeof toast === 'function') toast('🔒 This task is on invoice ' + (inv || '(Workspace)') + '. To change the price, void the invoice first.', 'error');
+    return false;
+  }
+  if (!((typeof can === 'function') && can('unlock_billed'))) {
+    if (typeof toast === 'function') toast('🔒 Billed task is locked. Ask Linda to unlock.', 'error');
+    return false;
+  }
+  let msg = '"' + (t.name || 'This task') + '" is already billed' + (inv ? ' on ' + inv : '') + (oldNC ? ' as No Charge' : ' for ' + money(oldP)) + '.\n\n';
+  msg += (newNC && !oldNC) ? 'Change it to No Charge?' : 'Change it to ' + money(newP) + (newNC ? ' (No Charge)' : '') + '?';
+  if (oldP !== newP) {
+    const d = t.billedDate ? new Date(String(t.billedDate).slice(0, 10) + 'T00:00:00') : null;
+    const mon = d && !isNaN(d) ? ' for ' + d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : '';
+    msg += '\n\nThe billed total' + mon + ' will go ' + (newP < oldP ? 'down' : 'up') + ' by ' + money(Math.abs(newP - oldP)) + '. The invoice itself will not change.';
+  }
+  return confirm(msg);
+}
+
+// Billed tasks can't be deleted, by anyone. Reads the task fresh, because the
+// copy on screen may be from before it was billed. Returns true if OK to delete.
+async function guardBilledDelete(taskId) {
+  const t = taskStore.find(x => x._id === taskId) || {};
+  let st = t.status, invId = t.invoiceId, inv = t.peachtreeInv;
+  if (sb && !String(taskId).startsWith('local-')) {
+    const { data, error } = await sb.from('tasks').select('status, invoice_id, peachtree_inv').eq('id', taskId).maybeSingle();
+    if (error) { toast('⚠ Could not check whether this task is billed. Not deleted.', 'error'); return false; }
+    if (data) { st = data.status; invId = data.invoice_id; inv = data.peachtree_inv; }
+  }
+  if (st !== 'billed' && !invId) return true;
+  toast('🔒 This task is billed' + (inv ? ' on ' + inv : '') + " and can't be deleted. " + (invId ? 'Void the invoice first.' : 'Undo the billing on the Invoicing tab first.'), 'error');
+  return false;
 }
 
 async function inlineSave(taskId, projId, field, value) {
@@ -915,6 +968,20 @@ async function inlineSave(taskId, projId, field, value) {
       renderTasksPanel(projId);
       return;
     }
+  }
+
+  // The billed date decides which month the revenue lands in.
+  if (field === 'billedDate' && t.invoiceId) {
+    if (typeof toast === 'function') toast('🔒 This task is on invoice ' + (t.peachtreeInv || '(Workspace)') + '. Void the invoice first.', 'error');
+    renderInfoTasks(projId, currentTaskFilter);
+    renderTasksPanel(projId);
+    return;
+  }
+
+  if (field === 'fixedPrice' && !guardBilledPrice(t, parseFloat(value) || 0, t.revenueType)) {
+    renderInfoTasks(projId, currentTaskFilter);
+    renderTasksPanel(projId);
+    return;
   }
 
   let _assignNotifyAfterSave = null;
@@ -1247,6 +1314,7 @@ function inlineEditDue(taskId, projId) {
 }
 
 async function inlineDeleteTask(taskId, projId) {
+  if (!(await guardBilledDelete(taskId))) return;
   if (!confirm('Delete this task?')) return;
   if (sb) {
     const { error } = await sb.from('tasks').delete().eq('id', taskId);
@@ -1276,13 +1344,18 @@ let etAssign = new Set();
 async function openEditTaskModal(taskId) {
   let t = taskStore.find(x => x._id === taskId);
   if (!t) return;
-  // Refresh revenue_type from DB in case it was updated
+  // Refresh revenue_type and the billed fields from DB in case they were updated
   if (sb && !taskId.startsWith('local-')) {
-    const { data: fresh } = await sb.from('tasks').select('revenue_type').eq('id', taskId).single();
+    const { data: fresh } = await sb.from('tasks').select('revenue_type, fixed_price, status, billed_date, peachtree_inv, invoice_id').eq('id', taskId).single();
     if (fresh) {
-      t.revenueType = fresh.revenue_type || 'fixed';
+      t.revenueType  = fresh.revenue_type || 'fixed';
+      t.fixedPrice   = fresh.fixed_price ? parseFloat(fresh.fixed_price) : 0;
+      if (fresh.status && fresh.status !== t.status) { t.status = fresh.status; t.done = ['complete','done','billed'].includes(fresh.status); }
+      t.billedDate   = fresh.billed_date || '';
+      t.peachtreeInv = fresh.peachtree_inv || '';
+      t.invoiceId    = fresh.invoice_id || null;
       const idx = taskStore.findIndex(x => x._id === taskId);
-      if (idx > -1) taskStore[idx].revenueType = t.revenueType;
+      if (idx > -1 && taskStore[idx] !== t) Object.assign(taskStore[idx], { revenueType: t.revenueType, fixedPrice: t.fixedPrice, status: t.status, done: t.done, billedDate: t.billedDate, peachtreeInv: t.peachtreeInv, invoiceId: t.invoiceId });
     }
   }
   editingTaskId = taskId;
@@ -1410,6 +1483,15 @@ async function saveEditTask() {
   const _prevTask     = taskStore.find(t => t._id === editingTaskId) || {};
   const _prevAssignId = _prevTask.assignId || (employees.find(e => e.initials === _prevTask.assign)||{}).id || '';
   const _editProjId   = _prevTask.proj || activeProjectId;
+
+  // Already billed: warn (Peachtree) or refuse (Workspace invoice). On a no, put
+  // the price and type back and leave the window open so other edits aren't lost.
+  if (!guardBilledPrice(_prevTask, fixedPrice, revenueType)) {
+    const _rt = document.getElementById('etRevenueType');
+    if (_rt) { _rt.value = _prevTask.revenueType || 'fixed'; toggleFixedPriceField(_rt.value); }
+    document.getElementById('etFixedPrice').value = _prevTask.fixedPrice || '';
+    return;
+  }
   const desc       = document.getElementById('etDesc').value.trim();
 
   const _newSectionId = document.getElementById('etSectionSelect')?.value || null;
@@ -1468,6 +1550,7 @@ async function saveEditTask() {
 
 async function deleteTask() {
   if (!editingTaskId) return;
+  if (!(await guardBilledDelete(editingTaskId))) return;
   const _delProjId = (taskStore.find(t => t._id === editingTaskId) || {}).proj || activeProjectId;
   if (sb) {
     const { error } = await sb.from('tasks').delete().eq('id', editingTaskId);

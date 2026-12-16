@@ -1103,6 +1103,12 @@ async function deleteProject(projId) {
   const proj = projects.find(p => p.id === projId);
   if (!proj) return;
   if (sb) {
+    // A job with billed tasks can't be deleted (Dec 15, 2026): it would take the
+    // billed revenue and the invoice lines' tasks with it.
+    const { data: billed, error: bErr } = await sb.from('tasks').select('id')
+      .eq('project_id', projId).or('status.eq.billed,invoice_id.not.is.null').limit(1);
+    if (bErr) { toast('⚠ Could not check this job for billed tasks. Not deleted.', 'error'); return; }
+    if (billed && billed.length) { toast("🔒 This job has billed tasks and can't be deleted.", 'error'); return; }
     // Delete in order: chatter_notifs, chatter, timesheets, expenses, tasks, project_info, project
     await sb.from('chatter_notifs').delete().eq('proj_id', projId);
     await sb.from('chatter').delete().eq('proj_id', projId);
