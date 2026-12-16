@@ -149,8 +149,8 @@ function chatterMsgHtml(m, depth) {
     // Raw text in a textarea so the user edits the source, not the styled HTML
     const rawText = (m.text || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     bodyContent =
-      '<textarea id="chatterEditArea_' + m.id + '" class="chatter-edit-area" ' +
-        'style="width:100%;min-height:60px;background:var(--surface2);color:var(--text);' +
+      '<textarea id="chatterEditArea_' + m.id + '" class="chatter-edit-area" oninput="chatterGrowEdit(this)" ' +
+        'style="width:100%;min-height:140px;background:var(--surface2);color:var(--text);' +
         'border:1px solid var(--amber-dim);border-radius:6px;padding:8px 10px;font-family:inherit;' +
         'font-size:13px;resize:vertical;box-sizing:border-box">' + rawText + '</textarea>' +
       attachHtml + notifyHtml +
@@ -240,10 +240,20 @@ function chatterEdit(msgId) {
   setTimeout(() => {
     const ta = document.getElementById('chatterEditArea_' + msgId);
     if (ta) {
+      chatterGrowEdit(ta);
       ta.focus();
       ta.setSelectionRange(ta.value.length, ta.value.length);
+      ta.closest('.chatter-msg-body')?.scrollIntoView({ block: 'nearest' });   // keep Save / Cancel in view
     }
   }, 30);
+}
+
+// The edit box opens tall enough for the whole message and grows while typing,
+// up to 60% of the window, then scrolls. Only grows, so dragging it taller sticks.
+function chatterGrowEdit(ta) {
+  if (ta.scrollHeight <= ta.clientHeight) return;
+  const want = Math.min(ta.scrollHeight + 2, Math.round(window.innerHeight * 0.6));
+  if (want > ta.offsetHeight) ta.style.height = want + 'px';
 }
 
 function chatterCancelEdit() {
