@@ -17,13 +17,22 @@
 //   employees.can_purchase / purchase_limit / purchase_approver_id (employee card)
 //   approve_purchases — Approve PRs (never your own: the database refuses)
 //   view_purchases    — Accounting → Purchases (all PRs/POs)
-//   bill_purchases    — Bill & Close POs (Linda) — bill matching comes in Step 3
+//   bill_purchases    — Bill & Close POs (Linda)
 //                       Also: who gets the "with Accounting" notices, and who marks a prepay PO paid.
 //
 // Prepay (Dec 1, 2026 — migration 2026-12-01b_purchasing_prepay.sql)
 //   Vendor wants money before shipping: Ordered PO → "Pay up front → Accounting"
 //   → Accounting "Mark paid…" → parts arrive → inspection as usual; on a paid PO
 //   an accepted line closes itself as "Prepaid — <note>" (database trigger).
+//
+// Closing with the invoice (Dec 16, 2026 — migration 2026-12-16_purchasing_close_with_bill.sql)
+//   Close PO… / Close… on an accepted line / Mark paid… open one window: invoice #,
+//   invoice total, reason if it differs from the PO, and which job expense it posts to.
+//   No approval for any difference (Russ, Dec 16). purchase_close_with_bill() saves it all at once.
+//
+// Duplicate warning (Dec 16, 2026)
+//   An LOA asset that is already on an open PR/PO line shows a warning when the
+//   request is created from the LOA and again on Submit. It never blocks.
 //
 // The database enforces the rules (numbering, no self-approval, limits,
 // priced lines before submit, locked lines after approval, auto-close). This
@@ -39,7 +48,8 @@ let _purListMode  = 'mine'; // 'mine' | 'all'
 let _purFilter    = { mine: 'open', all: 'waiting' };
 let _purInspectDefaulted = false;   // inspect-only users land on Awaiting inspection once
 let _purSearch    = '';
-let _purWin       = null;   // { po, lines, isNew, editing, removed:Set }
+let _purWin       = null;   // { po, lines, bills, isNew, editing, removed:Set }
+let _purBill      = null;   // the close-with-invoice window's state
 
 const NU_COMPANY = {
   name: 'NU LABORATORIES, INC.',
@@ -295,18 +305,98 @@ function _purEnsureModal() {
     </div>`);
 }
 
+// Invoices recorded against this PO, one entry per invoice.
+async function _purLoadBills(id) {
+  const { data, error } = await sb.from('vendor_bill_lines')
+    .select('bill_id,po_line_id,description,amount,variance_note,expenses(name),vendor_bills(invoice_no,status,matched_by,matched_at,attachment_id)')
+    .eq('purchase_order_id', id).order('created_at');
+  if (error) { console.error('Could not load invoices', error); return []; }
+  const out = [];
+  (data || []).filter(x => x.vendor_bills && x.vendor_bills.status !== 'void').forEach(x => {
+    let b = out.find(y => y.id === x.bill_id);
+    if (!b) out.push(b = { id: x.bill_id, no: x.vendor_bills.invoice_no, att: x.vendor_bills.attachment_id, by: x.vendor_bills.matched_by, at: x.vendor_bills.matched_at, total: 0, extras: [], expenses: [] });
+    b.total += Number(x.amount) || 0;
+    if (!x.po_line_id) b.extras.push(x);
+    if (x.expenses && !b.expenses.includes(x.expenses.name)) b.expenses.push(x.expenses.name);
+  });
+  return out;
+}
+
+// ---------- the invoice file (one of the PO's attachments) ----------
+async function _purPoFiles(poId) {
+  const { data, error } = await sb.from('attachments').select('id,file_name').eq('record_type', 'purchase_order').eq('record_id', poId).order('uploaded_at');
+  if (error) { console.error('Could not load the PO\'s files', error); return []; }
+  return data || [];
+}
+async function purOpenInvoiceFile(attId) {
+  const { data: a, error } = await sb.from('attachments').select('file_name,storage_path,content_type').eq('id', attId).maybeSingle();
+  if (error || !a) { pToast('⚠ Could not find that file'); return; }
+  if ((a.file_name || '').toLowerCase().endsWith('.pdf') && typeof openPdfViewer === 'function') {
+    openPdfViewer({ bucket: ATT_BUCKET, path: a.storage_path, filename: a.file_name, title: a.file_name });
+    return;
+  }
+  const res = await sb.storage.from(ATT_BUCKET).createSignedUrl(a.storage_path, 3600);
+  if (res.error || !res.data?.signedUrl) { pToast('⚠ Could not open the file'); return; }
+  window.open(res.data.signedUrl, '_blank', 'noopener');
+}
+// Pick or change which attachment is the invoice, after the PO is closed.
+async function purPickInvoiceFile(billId, btn) {
+  const files = await _purPoFiles(_purWin?.po.id);
+  if (!files.length) { pToast('Attach the invoice to this PO first, then pick it here'); return; }
+  const cur = (_purWin.bills || []).find(b => b.id === billId)?.att;
+  const sel = document.createElement('select');
+  sel.className = 'f-input pur-in';
+  sel.setAttribute('aria-label', 'Invoice file');
+  sel.innerHTML = '<option value="">— No file —</option>' + files.map(f => `<option value="${pEsc(f.id)}" ${f.id === cur ? 'selected' : ''}>${pEsc(f.file_name)}</option>`).join('');
+  sel.onchange = async () => {
+    const { error } = await sb.from('vendor_bills').update({ attachment_id: sel.value || null }).eq('id', billId);
+    if (error) { pErr('Could not save the invoice file', error); return; }
+    if (_purWin) await _purReload(_purWin.po.id);
+    _purRefreshExpenses();
+  };
+  btn.replaceWith(sel);
+  sel.focus();
+}
+function _purRefreshExpenses() {
+  if (typeof activeProjectId !== 'undefined' && activeProjectId) purExpenseLinks();
+}
+// Job → Expenses: the PO and invoice behind each posted cost. Fills the empty
+// .exp-links boxes renderExpensesPanel (project-detail.js) leaves under each description.
+async function purExpenseLinks() {
+  const boxes = () => [...document.querySelectorAll('#expensesPanelList .exp-links')];
+  const ids = boxes().map(b => b.dataset.exp).filter(x => x && !x.startsWith('local-'));
+  if (!ids.length) return;
+  const { data, error } = await sb.from('vendor_bill_lines')
+    .select('expense_id,bill_id,purchase_orders(id,po_number),vendor_bills(invoice_no,status,attachment_id)').in('expense_id', ids).order('created_at');
+  if (error) { console.error('Could not load PO links', error); return; }
+  const by = {};
+  (data || []).filter(x => x.purchase_orders && x.vendor_bills && x.vendor_bills.status !== 'void').forEach(x => {
+    const k = x.bill_id + '|' + x.purchase_orders.id;
+    (by[x.expense_id] = by[x.expense_id] || {})[k] = x;
+  });
+  boxes().forEach(box => {
+    box.innerHTML = Object.values(by[box.dataset.exp] || {}).map(x => {
+      const po = x.purchase_orders, b = x.vendor_bills;
+      return `<div><button type="button" class="exp-link" onclick="openPurchaseWindow('${pJs(po.id)}')">${pEsc(po.po_number)}</button> · `
+        + (b.attachment_id ? `<button type="button" class="exp-link" onclick="purOpenInvoiceFile('${pJs(b.attachment_id)}')">Invoice ${pEsc(b.invoice_no)}</button>`
+          : `<span>Invoice ${pEsc(b.invoice_no)} (no file)</span>`) + '</div>';
+    }).join('');
+  });
+}
+
 async function openPurchaseWindow(id) {
   if (!id) return;
   _purEnsureModal();
   await purEnsureRefs();
-  const [h, l] = await Promise.all([
+  const [h, l, bills] = await Promise.all([
     sb.from('purchase_order_summary').select('*').eq('id', id).maybeSingle(),
     sb.from('purchase_order_lines').select('*').eq('purchase_order_id', id).order('line_no'),
+    _purLoadBills(id),
   ]);
   if (h.error) { pErr('Could not open', h.error); return; }
   if (!h.data) { pToast('That purchase request was not found (or is on a private job you cannot see)'); return; }
   if (l.error) { pErr('Could not load lines', l.error); return; }
-  _purWin = { po: h.data, lines: l.data || [], isNew: false, editing: false, removed: new Set() };
+  _purWin = { po: h.data, lines: l.data || [], bills, isNew: false, editing: false, removed: new Set() };
   _purWin.editing = _purCanEdit();
   renderPurchaseWindow();
   document.getElementById('purModal').classList.add('open');
@@ -337,6 +427,7 @@ function purCloseWindow(force) {
       !confirm(`You have unsaved changes on ${w.po.pr_number || 'this request'}.\n\nClose without saving them?\n(Cancel to go back and click Save.)`)) return;
   document.getElementById('purModal')?.classList.remove('open');
   _purWin = null;
+  _purBill = null;
 }
 function _purDirty() { if (_purWin) _purWin.dirty = true; }
 
@@ -406,13 +497,13 @@ function renderPurchaseWindow() {
       Print or email the PO to the vendor, then mark it sent.</div>`;
   } else if (['ordered', 'received'].includes(po.status) && po.prepay && !po.paid_at) {
     banner = `<div class="pur-banner warn"><strong>Prepay — with ${pEsc(acct)}.</strong> The vendor wants payment before it ships.
-      ${pCan('bill_purchases') && !pIsViewOnly() ? 'Pay it, then click <strong>Mark paid…</strong> with the check or invoice #.' : 'Nothing to inspect until the parts arrive.'}</div>`;
+      ${pCan('bill_purchases') && !pIsViewOnly() ? 'Pay it, then click <strong>Mark paid…</strong> and enter the invoice.' : 'Nothing to inspect until the parts arrive.'}</div>`;
   } else if (['ordered', 'received'].includes(po.status) && po.paid_at) {
     banner = `<div class="pur-banner good"><strong>Paid ${pDate(po.paid_at)}</strong>${po.paid_by ? ' by ' + pEsc(pEmpName(po.paid_by)) : ''}${po.paid_note ? ' — ' + pEsc(po.paid_note) : ''}.
       Waiting on delivery. Inspect each line when it arrives; accepted lines close on their own.</div>`;
   } else if (po.status === 'received') {
     banner = `<div class="pur-banner info"><strong>Everything is accepted — it's with ${pEsc(acct)}.</strong>
-      Accounting pays the vendor's bill and closes the lines (Close PO… with the invoice #).</div>`;
+      Accounting pays the vendor's bill, then clicks Close PO… and enters the invoice.</div>`;
   } else if (ed && po.status === 'awaiting_quote') {
     banner = `<div class="pur-banner info"><strong>Waiting on the vendor's quote.</strong> When it comes in, type the quoted price on every line
       (Price basis: Quoted) and the vendor quote #, then click <strong>Save</strong> — or <strong>Submit</strong> to send it on.</div>`;
@@ -495,6 +586,16 @@ function renderPurchaseWindow() {
     ${ed ? `<button class="pur-add" onclick="_purAddLine()">+ Add line</button>` : ''}
     ${canRecv && w.lines.some(l => l.status === 'open') ? `<button class="pur-add" onclick="purReceiveAll()">✓ Inspected – all OK</button>` : ''}`;
 
+  // invoices recorded when the PO was closed / paid
+  const bills = (w.bills || []).length ? `<div class="pur-sec">Vendor invoice${w.bills.length === 1 ? '' : 's'}</div>
+    <div class="pur-bills">${w.bills.map(b => `<div class="pur-bill-row">
+      <div><strong>${pEsc(b.no)}</strong> · <strong>${pMoney(b.total)}</strong>${b.extras.map(x =>
+        ` · ${pMoney(Math.abs(x.amount))} ${Number(x.amount) < 0 ? 'under' : 'over'}: ${pEsc(x.description || '')}${x.variance_note ? ' (' + pEsc(x.variance_note) + ')' : ''}`).join('')}</div>
+      <div class="pur-dim">${b.expenses.length ? 'Posted to job expense: ' + b.expenses.map(n => pEsc(n || '(no description)')).join(', ') : po.charge_to === 'job' ? 'Not posted to the job' : 'Overhead'}${b.by ? ' · ' + pEsc(pEmpName(b.by)) : ''}${b.at ? ', ' + pDate(b.at) : ''}</div>
+      <div class="pur-bill-file">${b.att ? `<button type="button" class="pur-mini" onclick="purOpenInvoiceFile('${pJs(b.att)}')">Open invoice</button>` : ''}
+        ${_purCanWork() ? `<button type="button" class="pur-mini ghost" onclick="purPickInvoiceFile('${pJs(b.id)}', this)">${b.att ? 'Change file' : 'Pick the invoice file'}</button>` : ''}</div>
+    </div>`).join('')}</div>` : '';
+
   // notes + attachments
   const notes = `
     <div class="pur-two">
@@ -522,7 +623,7 @@ function renderPurchaseWindow() {
   if (po.paid_at) hist.push([po.paid_at, `Paid${po.paid_by ? ' by ' + pEmpName(po.paid_by) : ''}${po.paid_note ? ' — ' + pEsc(po.paid_note) : ''}`]);
   if (po.received_at) hist.push([po.received_at, 'All lines received' + (po.paid_at ? '' : ' — sent to Accounting')]);
   if (po.cancelled_at) hist.push([po.cancelled_at, `Cancelled by ${pEmpName(po.cancelled_by)}${po.cancel_reason ? ': ' + pEsc(po.cancel_reason) : ''}`]);
-  if (po.closed_at) hist.push([po.closed_at, 'Closed']);
+  if (po.closed_at) hist.push([po.closed_at, 'Closed' + (po.closed_by ? ' by ' + pEmpName(po.closed_by) : '')]);
   hist.sort((a, b) => new Date(a[0]) - new Date(b[0]));
   const history = hist.length ? `<div class="pur-sec">History</div><div class="pur-hist">${hist.map(([t, s]) =>
     `<div><span class="mono pur-dim">${pDateTime(t)}</span> · ${s}</div>`).join('')}</div>` : '';
@@ -540,6 +641,7 @@ function renderPurchaseWindow() {
       ${banner}
       ${fields}
       ${lines}
+      ${bills}
       ${notes}
       ${history}
     </div>
@@ -556,12 +658,12 @@ function _purGrow(t) {
   t.style.height = Math.min(t.scrollHeight + 2, 320) + 'px';
 }
 
-// Line state: Open → (incoming inspection) Accepted → (billed in Peachtree) Closed.
+// Line state: Open → (incoming inspection) Accepted → (invoice entered) Billed.
 // Only people with Inspect & accept sign off; Close… on an accepted line = billed,
 // on an open line = closed with no bill (no charge, cancelled, not repairable).
 function _purLineStatus(l, i, canRecv, canClose) {
   if (l.status === 'received') return `<span class="pur-chip ordered">Accepted</span>`
-    + (canClose ? ` <button class="pur-mini ghost" onclick="purCloseLine(${i})" title="Billed in Peachtree — close this line">Close…</button>` : '');
+    + (canClose && !(_purWin.po.prepay && !_purWin.po.paid_at) ? ` <button class="pur-mini ghost" onclick="purCloseLine(${i})" title="Enter the invoice and close this line">Close…</button>` : '');
   if (l.status === 'billed') return `<span class="pur-chip closed">Billed</span>`;
   if (l.status === 'closed') return `<span class="pur-chip closed">Closed</span>`;
   const b = [];
@@ -609,7 +711,7 @@ function _purButtons() {
   }
   if (['ordered', 'received'].includes(po.status)) {
     if (_purCanWork()) b.push(btn('Cancel PO…', 'purCancel()', 'btn-ghost pur-danger'));
-    if (_purCanWork() && w.lines.some(l => l.status === 'received')) b.push(btn('Close PO…', 'purClosePo()'));
+    if (_purCanWork() && !(po.prepay && !po.paid_at) && w.lines.some(l => l.status === 'received')) b.push(btn('Close PO…', 'purClosePo()'));
     if (_purCanWork() && typeof plCreate === 'function' && w.lines.some(l => l.loa_asset_id)) b.push(btn('Packing list', 'purPackingList()'));
     b.push('<span style="flex:1"></span>');
     b.push(btn('Print PO', 'purPrint()'));
@@ -749,12 +851,13 @@ async function purSave(statusOverride, quiet) {
 }
 
 async function _purReload(id) {
-  const [h, l] = await Promise.all([
+  const [h, l, bills] = await Promise.all([
     sb.from('purchase_order_summary').select('*').eq('id', id).maybeSingle(),
     sb.from('purchase_order_lines').select('*').eq('purchase_order_id', id).order('line_no'),
+    _purLoadBills(id),
   ]);
   if (!h.error && h.data && _purWin) {
-    _purWin.po = h.data; _purWin.lines = l.data || []; _purWin.removed = new Set(); _purWin.dirty = false;
+    _purWin.po = h.data; _purWin.lines = l.data || []; _purWin.bills = bills; _purWin.removed = new Set(); _purWin.dirty = false;
     _purWin.editing = _purCanEdit();
     renderPurchaseWindow();
   }
@@ -770,12 +873,16 @@ function _purRefreshLists() {
   refreshMyPurchasesBadge();
 }
 
-async function purSubmit() {
+async function purSubmit(dupOk) {
   const w = _purWin;
   if (!w) return;
   if (!w.po.vendor_id) { pToast('Pick a vendor first'); return; }
   const id = await purSave(null, true);
   if (!id) return;
+  if (dupOk !== true) {
+    const dups = await purFindOpenForAssets(w.lines.map(l => l.loa_asset_id), id);
+    if (dups.length) { _renderPurDupSubmit(dups); return; }
+  }
   const po = w.po;
   const requester = pEmp(po.requester_id);
   const total = Number(po.total ?? _purTotal());
@@ -908,21 +1015,17 @@ async function purRequestPrepay() {
 
 // Accounting: record the prepayment. Accepted lines (if any) close as prepaid in the database.
 async function purMarkPaid() {
-  const w = _purWin, me = pMe();
-  if (!w || !pCan('bill_purchases') || pIsViewOnly()) return;
-  const po = w.po;
-  const note = (prompt(`${pNo(po)} — paid in Peachtree? Add the check or invoice #.`, 'Paid in Peachtree, check ') || '').trim();
-  if (!note || note === 'Paid in Peachtree, check') return;
-  const { error } = await sb.from('purchase_orders').update({ paid_at: new Date().toISOString(), paid_by: me?.id || null, paid_note: note }).eq('id', po.id);
-  if (error) { pErr('Could not mark it paid', error); return; }
+  if (!_purWin || !pCan('bill_purchases') || pIsViewOnly()) return;
+  await _purOpenBill(_purWin.lines.filter(l => ['open', 'received'].includes(l.status)), true);
+}
+async function _purNotifyPaid(po, inv) {
+  const me = pMe();
   const who = [po.requester_id, po.prepay_requested_by].filter((x, i, a) => x && a.indexOf(x) === i);
   for (const id of who) {
-    await purNotify(id, `✓ ${pNo(po)} is paid (${note}) — the vendor can ship. Inspect it when it arrives.`, po.id,
-      { subject: `${pNo(po)} is paid`, lines: [`${me?.name || 'Accounting'} paid ${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''}.`, note,
+    await purNotify(id, `✓ ${pNo(po)} is paid (inv ${inv}) — the vendor can ship. Inspect it when it arrives.`, po.id,
+      { subject: `${pNo(po)} is paid`, lines: [`${me?.name || 'Accounting'} paid ${pNo(po)} — ${pVendor(po.vendor_id)?.name || ''}.`, 'Invoice ' + inv,
         'Inspect the lines when the parts arrive; they close on their own.'] });
   }
-  await _purReload(po.id);
-  pToast('✓ ' + pNo(po) + ' marked paid');
 }
 async function purReceiveLine(i) {
   const l = _purWin?.lines[i], me = pMe();
@@ -955,33 +1058,219 @@ async function purInspectNote(i) {
 async function purCloseLine(i) {
   const l = _purWin?.lines[i], me = pMe();
   if (!l) return;
-  const accepted = l.status === 'received';
-  const reason = ((accepted
-    ? prompt('Close this line — billed in Peachtree? Add the invoice number.', 'Billed in Peachtree, inv ')
-    : prompt('This line was not accepted at inspection, so it closes with NO bill paid. Why? (no charge, not repairable, cancelled)')) || '').trim();
-  if (!reason || reason === 'Billed in Peachtree, inv') return;
+  if (l.status === 'received') { await _purOpenBill([l], false); return; }
+  const reason = (prompt('This line was not accepted at inspection, so it closes with NO bill paid. Why? (no charge, not repairable, cancelled)') || '').trim();
+  if (!reason) return;
   const { error } = await sb.from('purchase_order_lines').update({ status: 'closed', closed_reason: reason, closed_by: me?.id || null }).eq('id', l.id);
   if (error) { pErr('Could not close the line', error); return; }
   await _purAfterReceive(_purWin.po.id);
 }
 
-// Close every remaining line at once with one reason (e.g. "Billed in Peachtree, inv 12345").
-// The DB trigger closes the PO itself once no line is left open/received.
+// Close every accepted line with the vendor's invoice. The database closes the PO
+// itself once no line is left open/received.
 async function purClosePo() {
-  const w = _purWin, me = pMe();
+  const w = _purWin;
   if (!w || !_purCanWork()) return;
-  // Only lines accepted at incoming inspection can be closed as billed.
-  const ids = w.lines.filter(l => l.status === 'received').map(l => l.id);
-  const waiting = w.lines.filter(l => l.status === 'open').length;
-  if (!ids.length) { pToast('Nothing has been accepted at inspection yet'); return; }
-  const reason = (prompt(`Close ${ids.length === 1 ? 'the accepted line' : 'all ' + ids.length + ' accepted lines'} of ${pNo(w.po)}`
-    + (waiting ? ` (${waiting} line${waiting === 1 ? '' : 's'} still waiting on inspection stay open)` : '') + ' — billed in Peachtree? Add the invoice number.',
-    'Billed in Peachtree, inv ') || '').trim();
-  if (!reason || reason === 'Billed in Peachtree, inv') return;
-  const { error } = await sb.from('purchase_order_lines').update({ status: 'closed', closed_reason: reason, closed_by: me?.id || null }).in('id', ids);
-  if (error) { pErr('Could not close the PO', error); return; }
-  await _purReload(w.po.id);
-  pToast(waiting ? '✓ Accepted lines closed — ' + waiting + ' still waiting on inspection' : '✓ ' + pNo(w.po) + ' closed');
+  const lines = w.lines.filter(l => l.status === 'received');   // only what passed incoming inspection
+  if (!lines.length) { pToast('Nothing has been accepted at inspection yet'); return; }
+  await _purOpenBill(lines, false);
+}
+
+// ---------- close with the invoice (Close PO / Close line / Mark paid) ----------
+const PUR_DIFF_REASONS = ['Fuel surcharge', 'Freight', 'Sales tax', 'Price increase', 'Other'];
+
+async function _purOpenBill(lines, prepay) {
+  const w = _purWin, po = w.po;
+  let exps = [];
+  if (po.charge_to === 'job' && po.project_id) {
+    const { data, error } = await sb.from('expenses').select('id,name,planned_amount,actual_cost').eq('proj_id', po.project_id).order('created_at');
+    if (error) { pErr('Could not load the job\'s expenses', error); return; }
+    exps = (data || []).filter(e => (e.name || '').trim() || e.planned_amount || e.actual_cost);
+    // planned and not bought yet first
+    exps.sort((a, b) => (b.planned_amount && !b.actual_cost ? 1 : 0) - (a.planned_amount && !a.actual_cost ? 1 : 0));
+  }
+  const files = await _purPoFiles(po.id);
+  if (_purWin !== w) return;   // window was closed meanwhile
+  const cents = lines.reduce((t, l) => t + (Number(l.qty) || 0) * (Number(l.unit_price) || 0), 0);
+  const poAmt = Math.round(cents * 100) / 100;
+  const planned = exps.filter(e => e.planned_amount && !e.actual_cost);
+  _purBill = {
+    files, att: files.filter(f => !/quote|estimate|packing/i.test(f.file_name || '')).pop()?.id || '',   // newest file that isn't the quote
+    prepay, exps, poAmt, ids: lines.map(l => l.id), inv: '', total: poAmt.toFixed(2), reason: '', note: '',
+    waiting: prepay ? 0 : w.lines.filter(l => l.status === 'open').length,
+    others: prepay ? 0 : w.lines.filter(l => l.status === 'received').length - lines.length,
+    isJob: po.charge_to === 'job' && !!po.project_id,
+    post: planned.length === 1 ? planned[0].id : '',     // one obvious match is picked; otherwise you choose
+    newName: `${pVendor(po.vendor_id)?.name || 'Purchase'} (${pNo(po)})`,
+  };
+  _renderPurBill();
+  document.getElementById('purBillInv')?.focus();
+}
+
+function _purBillTotal() {
+  const t = String(_purBill.total ?? '').replace(/[$,\s]/g, '');
+  return t === '' || isNaN(Number(t)) || Number(t) < 0 ? null : Math.round(Number(t) * 100) / 100;
+}
+
+function _renderPurBill() {
+  const el = document.getElementById('purModalInner'), b = _purBill, w = _purWin;
+  if (!el || !b || !w) return;
+  const po = w.po, part = b.waiting + b.others;
+  const job = b.isJob ? (pProject(po.project_id)?.name || 'the job') : '';
+  const opt = (val, name, sub, extra) => `<label class="pur-opt"><input type="radio" name="purBillPost" value="${pEsc(val)}" ${b.post === val ? 'checked' : ''}
+      onchange="_purBill.post=this.value;_purBillPaint()" />
+    <span><strong>${pEsc(name)}</strong><span class="pur-dim">${pEsc(sub)}</span>${extra || ''}</span></label>`;
+  el.innerHTML = `
+    <div class="modal-header pur-mhead">
+      <div><div class="modal-title pur-mtitle">${b.prepay ? 'Mark ' + pEsc(pNo(po)) + ' paid' : 'Close ' + pEsc(pNo(po))}</div>
+        <div class="pur-dim">${pEsc(pVendor(po.vendor_id)?.name || '')}${b.isJob ? ' · ' + pEsc(job) : ' · Overhead'}</div></div>
+      <button class="modal-close" aria-label="Back to the PO" onclick="_purBillBack()">&#x2715;</button>
+    </div>
+    <div class="modal-body pur-mbody">
+      ${part ? `<div class="pur-banner info">This closes ${b.ids.length} accepted line${b.ids.length === 1 ? '' : 's'}. ${part} other line${part === 1 ? ' stays' : 's stay'} open on the PO.</div>` : ''}
+      <div class="pur-fields">
+        <div class="field"><label class="field-label" for="purBillInv">Invoice number</label>
+          <input class="f-input" id="purBillInv" autocomplete="off" value="${pEsc(b.inv)}" oninput="_purBill.inv=this.value" /></div>
+        <div class="field"><label class="field-label" for="purBillTot">Invoice total</label>
+          <input class="f-input" id="purBillTot" inputmode="decimal" autocomplete="off" value="${pEsc(b.total)}" onfocus="this.select()" oninput="_purBill.total=this.value;_purBillPaint()" /></div>
+        <div class="field"><div class="field-label">${part ? 'PO price of these lines' : 'PO total'}</div><div class="pur-v pur-bill-po">${pMoney(b.poAmt)}</div></div>
+      </div>
+      <div class="field"><label class="field-label" for="purBillAtt">Invoice file</label>
+        ${b.files.length ? `<select class="f-input" id="purBillAtt" onchange="_purBill.att=this.value"><option value="">— No file —</option>${b.files.map(f =>
+          `<option value="${pEsc(f.id)}" ${f.id === b.att ? 'selected' : ''}>${pEsc(f.file_name)}</option>`).join('')}</select>`
+          : `<div class="pur-dim">Nothing is attached to this PO. You can attach the invoice later and pick it on the PO.</div>`}</div>
+      <div id="purBillDiff" class="pur-diff" style="display:none">
+        <div id="purBillDiffText" style="font-weight:600"></div>
+        <div class="pur-filters">${PUR_DIFF_REASONS.map(r => `<button type="button" class="pur-filter" data-reason="${pEsc(r)}" onclick="_purBill.reason=this.dataset.reason;_purBillPaint()">${pEsc(r)}</button>`).join('')}</div>
+        <div class="field"><label class="field-label" for="purBillNote">Note (optional)</label>
+          <input class="f-input" id="purBillNote" value="${pEsc(b.note)}" oninput="_purBill.note=this.value" /></div>
+      </div>
+      ${b.isJob ? `<div class="pur-sec" style="margin-bottom:0">Post to ${pEsc(job)} expenses</div>
+      <div class="pur-opts">
+        ${b.exps.map(e => opt(e.id, e.name || '(no description)', [e.planned_amount ? 'Planned ' + pMoney(e.planned_amount) : 'Not planned',
+          e.actual_cost ? pMoney(e.actual_cost) + ' already posted, this adds to it' : 'no actual cost yet'].join(' · '))).join('')}
+        ${opt('new', 'New expense', 'Adds a line to the job', `<input class="f-input" aria-label="New expense description" id="purBillNew" value="${pEsc(b.newName)}" oninput="_purBill.newName=this.value" />`)}
+        ${opt('none', "Don't post", 'The cost is already on the job')}
+      </div>` : ''}
+    </div>
+    <div class="modal-footer pur-foot"><span style="flex:1"></span>
+      <button class="btn btn-ghost" onclick="_purBillBack()">Back</button>
+      <button class="btn btn-primary" id="purBillGo" onclick="purBillSave()"></button></div>`;
+  _purBillPaint();
+}
+
+// Repaints what depends on the numbers without touching the box being typed in.
+function _purBillPaint() {
+  const b = _purBill;
+  if (!b) return;
+  const t = _purBillTotal(), diff = t == null ? 0 : Math.round((t - b.poAmt) * 100) / 100;
+  const box = document.getElementById('purBillDiff');
+  if (box) {
+    box.style.display = diff ? '' : 'none';
+    document.getElementById('purBillDiffText').textContent = `${pMoney(Math.abs(diff))} ${diff < 0 ? 'under' : 'over'} the PO. What's the difference?`;
+    box.querySelectorAll('[data-reason]').forEach(x => { const on = x.dataset.reason === b.reason; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+  }
+  const nw = document.getElementById('purBillNew');
+  if (nw) nw.style.display = b.post === 'new' ? '' : 'none';
+  const go = document.getElementById('purBillGo');
+  if (go) {
+    go.disabled = !!b.busy;
+    const verb = b.prepay ? 'Mark paid' : (b.waiting + b.others) ? 'Close lines' : 'Close PO';
+    go.textContent = b.busy ? 'Saving…' : verb + (b.isJob && b.post && b.post !== 'none' && t != null ? ' and post ' + pMoney(t) : '');
+  }
+}
+function _purBillBack() { _purBill = null; renderPurchaseWindow(); }
+
+async function purBillSave() {
+  const b = _purBill, w = _purWin;
+  if (!b || !w || b.busy) return;
+  const po = w.po, inv = (b.inv || '').trim(), total = _purBillTotal();
+  if (!inv) { pToast('Enter the invoice number'); document.getElementById('purBillInv')?.focus(); return; }
+  if (total == null) { pToast('Enter the invoice total'); document.getElementById('purBillTot')?.focus(); return; }
+  const differs = Math.round((total - b.poAmt) * 100) !== 0;
+  if (differs && !b.reason) { pToast('Pick the reason the invoice is different from the PO'); return; }
+  if (b.isJob && !b.post) { pToast('Pick which job expense this belongs to'); return; }
+  b.busy = true; _purBillPaint();
+  const stop = () => { b.busy = false; if (_purBill === b) _purBillPaint(); };
+  // Same invoice entered before? Fine when one invoice covers two POs, but ask.
+  const seen = await sb.from('vendor_bills').select('total').eq('vendor_id', po.vendor_id).eq('invoice_no', inv).maybeSingle();
+  if (seen.error) { pErr('Could not check the invoice number', seen.error); stop(); return; }
+  if (seen.data && !confirm(`Invoice ${inv} from this vendor is already entered for ${pMoney(seen.data.total)}.\n\n`
+      + `If it covers more than one PO or delivery, OK adds ${pMoney(total)} to it. Otherwise click Cancel.`)) { stop(); return; }
+  const existing = b.isJob && b.post !== 'new' && b.post !== 'none';
+  const { data, error } = await sb.rpc('purchase_close_with_bill', {
+    p_po: po.id, p_line_ids: b.ids, p_invoice_no: inv, p_total: total,
+    p_reason: differs ? b.reason : null, p_note: differs ? (b.note || '').trim() || null : null,
+    p_post: !b.isJob ? 'none' : existing ? 'existing' : b.post,
+    p_expense_id: existing ? b.post : null, p_expense_name: b.post === 'new' ? (b.newName || '').trim() : null,
+  });
+  if (error) { pErr(b.prepay ? 'Could not mark it paid' : 'Could not close', error); stop(); return; }
+  if (b.att) {
+    const f = await sb.from('vendor_bills').update({ attachment_id: b.att }).eq('vendor_id', po.vendor_id).eq('invoice_no', inv);
+    if (f.error) pErr('Closed, but the invoice file was not linked. Pick it on the PO', f.error);
+  }
+  if (data && data.expense) _purSyncExpense(data.expense);
+  _purBill = null;
+  if (_purWin === w) await _purReload(po.id); else _purRefreshLists();
+  pToast('✓ ' + pNo(po) + (b.prepay ? ' marked paid' : data && data.status === 'closed' ? ' closed' : ': lines closed, the rest stay open')
+    + (data && data.expense ? ` — ${pMoney(total)} posted to ${pProject(po.project_id)?.name || 'the job'}` : ''));
+  if (b.prepay) await _purNotifyPaid(po, inv);
+}
+
+// The job's Expenses tab reads expenseStore, loaded once at sign-in: keep it in step.
+function _purSyncExpense(e) {
+  if (typeof expenseStore === 'undefined') return;
+  const x = expenseStore.find(y => y._id === e.id);
+  if (x) x.actual = Number(e.actual_cost) || 0;
+  else expenseStore.push({ _id: e.id, projId: e.proj_id, taskId: e.task_id || null, name: e.name || '', planned: Number(e.planned_amount) || 0, actual: Number(e.actual_cost) || 0 });
+  if (typeof activeProjectId !== 'undefined' && activeProjectId === e.proj_id && typeof renderExpensesPanel === 'function') renderExpensesPanel(e.proj_id);
+}
+
+// ---------- duplicate warning: asset already on an open PR / PO ----------
+async function purFindOpenForAssets(assetIds, exceptPoId) {
+  const ids = [...new Set((assetIds || []).filter(Boolean))];
+  if (!ids.length) return [];
+  const { data, error } = await sb.from('purchase_order_lines')
+    .select('loa_asset_id,purchase_orders!inner(id,pr_number,po_number,status,requester_id,vendor_id,created_at,sent_at,sent_method)')
+    .in('loa_asset_id', ids).eq('status', 'open').in('purchase_orders.status', PUR_OPEN);
+  if (error) { console.error('Duplicate check failed', error); return []; }   // a warning only — never in the way
+  return (data || []).filter(x => x.purchase_orders && x.purchase_orders.id !== exceptPoId)
+    .map(x => ({ asset: x.loa_asset_id, po: x.purchase_orders }));
+}
+function _purDupText(po) {
+  const who = pEmpName(po.requester_id) || 'Someone', started = `${who} started it ${pDateTime(po.created_at)}.`;
+  if (po.status === 'ordered' || po.status === 'received')
+    return `${who}'s PO was ${po.sent_method === 'email' ? 'emailed' : 'sent'} to ${pVendor(po.vendor_id)?.name || 'the vendor'}${po.sent_at ? ' on ' + pDateTime(po.sent_at) : ''}.`;
+  return started + ({ draft: " It's still a draft.", awaiting_quote: " It's waiting on a quote.", pending_approval: " It's waiting for approval.",
+    approved: " It's approved but not sent yet.", rejected: ' It was rejected and not resubmitted.' }[po.status] || '');
+}
+function _purDupBanner(dups) {
+  return `<div class="pur-banner warn pur-dups">${dups.map(d => `<div class="pur-dup"><div>
+      <strong>Asset ${pEsc(d.asset)} is already on ${pEsc(pNo(d.po))}</strong><br>${pEsc(_purDupText(d.po))}</div>
+      <button type="button" class="pur-mini" onclick="openPurchaseWindow('${pJs(d.po.id)}')">Open ${pEsc(pNo(d.po))}</button></div>`).join('')}</div>`;
+}
+function _renderPurDupSubmit(dups) {
+  const el = document.getElementById('purModalInner'), po = _purWin?.po;
+  if (!el || !po) return;
+  el.innerHTML = `
+    <div class="modal-header pur-mhead">
+      <div><div class="modal-title pur-mtitle">Submit ${pEsc(po.pr_number)}?</div>
+        <div class="pur-dim">${pEsc(pEmpName(po.requester_id))} · ${pEsc(pVendor(po.vendor_id)?.name || '')} · ${pMoney(po.total ?? _purTotal())}</div></div>
+      <button class="modal-close" aria-label="Back to the request" onclick="renderPurchaseWindow()">&#x2715;</button>
+    </div>
+    <div class="modal-body pur-mbody">${_purDupBanner(dups)}</div>
+    <div class="modal-footer pur-foot">
+      <button class="btn btn-ghost" onclick="renderPurchaseWindow()">Back</button><span style="flex:1"></span>
+      <button class="btn btn-ghost" onclick="purSubmit(true)">Submit anyway</button>
+      <button class="btn btn-primary" onclick="purCancelDuplicate('${pJs(pNo(dups[0].po))}')">Cancel my request</button></div>`;
+}
+async function purCancelDuplicate(otherNo) {
+  const po = _purWin?.po, me = pMe();
+  if (!po) return;
+  const { error } = await sb.from('purchase_orders').update({ status: 'cancelled', cancel_reason: 'Duplicate of ' + otherNo, cancelled_by: me?.id || null }).eq('id', po.id);
+  if (error) { pErr('Could not cancel', error); return; }
+  await _purReload(po.id);
+  pToast(pNo(po) + ' cancelled');
 }
 
 // Packing list for the LOA items on this PR / PO (tied to it, carries its number).
@@ -1096,6 +1385,7 @@ async function refreshMyPurchasesBadge() {
 
 // ---------- LOA → Purchase Request (one per vendor, after a confirm) ----------
 let _purLoaGroups = null;
+let _purLoaDups = [];
 async function purFromLoaSelection(ids) {
   if (!pCanPurchase()) { pToast('You are not set up to make purchase requests'); return; }
   if (typeof loaAssets === 'undefined') return;
@@ -1114,6 +1404,7 @@ async function purFromLoaSelection(ids) {
     const vid = status[a.asset_id]?.out_for_cal_vendor_id || a.cal_vendor_id || '';
     (groups[vid] = groups[vid] || []).push(a);
   });
+  _purLoaDups = await purFindOpenForAssets(list.map(a => a.asset_id));
   _purLoaGroups = Object.entries(groups).map(([vid, assets]) => ({ vendorId: vid || null, assets, last }));
   _purEnsureModal();
   _renderPurLoaConfirm();
@@ -1132,6 +1423,14 @@ function _purLoaLine(a, vendorId, last) {
   };
 }
 
+function _purLoaLeaveOut() {
+  const out = new Set(_purLoaDups.map(d => d.asset));
+  _purLoaGroups = _purLoaGroups.map(g => ({ ...g, assets: g.assets.filter(a => !out.has(a.asset_id)) })).filter(g => g.assets.length);
+  _purLoaDups = [];
+  if (!_purLoaGroups.length) { _purLoaGroups = null; purCloseWindow(true); pToast('Nothing left to request'); return; }
+  _renderPurLoaConfirm();
+}
+
 function _renderPurLoaConfirm() {
   const el = document.getElementById('purModalInner');
   if (!el || !_purLoaGroups) return;
@@ -1144,6 +1443,7 @@ function _renderPurLoaConfirm() {
     <div class="modal-body pur-mbody">
       <div class="pur-sub">One purchase request per vendor. Change a group's vendor if it's going somewhere other than its usual cal vendor.
         Prices are the last price paid at that vendor (Estimate) — update them when the quote comes in.</div>
+      ${_purLoaDups.length ? _purDupBanner(_purLoaDups) : ''}
       ${g.map((grp, gi) => {
         const lines = grp.assets.map(a => _purLoaLine(a, grp.vendorId, grp.last));
         const tot = lines.reduce((t, l) => t + (l.unit_price || 0), 0);
@@ -1161,7 +1461,9 @@ function _renderPurLoaConfirm() {
     </div>
     <div class="modal-footer pur-foot">
       <button class="btn btn-ghost" onclick="purCloseWindow()">Cancel</button><span style="flex:1"></span>
-      <button class="btn btn-primary" onclick="purConfirmLoaGroups()">Create ${g.length} purchase request${g.length !== 1 ? 's' : ''}</button>
+      ${_purLoaDups.length ? `<button class="btn btn-ghost" onclick="purConfirmLoaGroups()">Continue anyway</button>
+      <button class="btn btn-primary" onclick="_purLoaLeaveOut()">Leave ${new Set(_purLoaDups.map(d => d.asset)).size === 1 ? 'it' : 'them'} out</button>`
+      : `<button class="btn btn-primary" onclick="purConfirmLoaGroups()">Create ${g.length} purchase request${g.length !== 1 ? 's' : ''}</button>`}
     </div>`;
 }
 

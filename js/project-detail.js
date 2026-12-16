@@ -3800,6 +3800,7 @@ function renderExpensesPanel(projId) {
         <input class="expense-name-input" style="width:100%" value="${(e.name||'').replace(/"/g,'&quot;')}" placeholder="Description…"
           onblur="saveExpenseField('${e._id}','${projId}','name',this.value)"
           onkeydown="if(event.key==='Enter')this.blur()" />
+        <div class="exp-links" data-exp="${e._id}"></div>
       </td>
       <td style="padding:8px 12px">
         <select class="inline-edit-select" style="font-size:11px;width:100%" onchange="saveExpenseTask('${e._id}','${projId}',this.value)">
@@ -3861,6 +3862,7 @@ function renderExpensesPanel(projId) {
     </div>
     <button class="expense-add-btn" onclick="addExpense('${projId}',true)">+ Add Expense</button>
   `;
+  if (typeof purExpenseLinks === 'function') purExpenseLinks();   // PO and invoice links (purchasing.js)
 }
 
 async function saveExpenseTask(expId, projId, taskId) {

@@ -99,3 +99,26 @@
    and the buttons stay in view. */
 #purModalInner { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 #purModalInner > .pur-mbody { min-height: 0; overflow-y: auto; }
+
+/* Dec 16: close with the invoice, and the duplicate warning */
+.pur-diff { background: var(--surface2); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+.pur-bill-po { min-height: 38px; display: flex; align-items: center; }
+.pur-opts { display: flex; flex-direction: column; gap: 8px; }
+.pur-opt { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; cursor: pointer; font-size: 14px; }
+.pur-opt:has(input[type=radio]:checked) { border-color: var(--text); box-shadow: inset 0 0 0 1px var(--text); }
+.pur-opt input[type=radio] { margin: 3px 0 0; accent-color: var(--text); flex: none; }
+.pur-opt > span { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.pur-opt .f-input { margin-top: 6px; }
+.pur-bills { display: flex; flex-direction: column; gap: 8px; }
+.pur-bill-row { padding: 10px 12px; background: var(--surface2); border-radius: 8px; font-size: 13.5px; }
+.pur-dups { display: flex; flex-direction: column; gap: 10px; }
+.pur-dup { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.pur-dup .pur-mini { padding: 7px 12px; }
+.pur-diff .f-input { background: var(--surface); }
+.pur-bill-file { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pur-bill-file select { max-width: 360px; }
+
+/* Job → Expenses: PO and invoice links under the description */
+.exp-links { font-size: 12px; color: var(--muted); }
+.exp-links > div { padding: 4px 0 0 2px; }
+.exp-link { border: none; background: none; padding: 2px 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
