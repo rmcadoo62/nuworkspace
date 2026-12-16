@@ -40,8 +40,6 @@ async function renderBillingQueue() {
   const el = document.getElementById('tab-billing');
   if (!el) return;
 
-  await jhLoad();   // unpaid invoices on held jobs (job-holds.js)
-
   // Refresh revenue_type from DB for complete tasks
   if (sb) {
     const { data: rtRows } = await sb.from('tasks').select('id, revenue_type').eq('status', 'complete');
@@ -158,7 +156,7 @@ async function renderBillingQueue() {
           <div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--text)">&#x1F4B3; Billing Queue</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px">Completed tasks by job. Check the tasks, type each job's Peachtree invoice #, then Bill that job — or Bill All to do every job with a # at once.</div>
         </div>
-        <button class="btn btn-ghost" style="font-size:12px" onclick="jhStale();renderBillingQueue()">&#x21BB; Refresh</button>
+        <button class="btn btn-ghost" style="font-size:12px" onclick="renderBillingQueue()">&#x21BB; Refresh</button>
         <button class="btn btn-ghost" style="font-size:12px;color:var(--red)" onclick="bulkMarkNoCharge()">🚫 Remove No Charge</button>
       </div>
 
@@ -195,7 +193,6 @@ async function renderBillingQueue() {
         </div>
       ` : groups.map(groupHtml).join('')}
       ${jhWaitingHtml(waiting)}
-      ${jhPayHtml()}
     </div>
   `;
   el.querySelectorAll('input[data-bq-partial="1"]').forEach(cb => { cb.indeterminate = true; });

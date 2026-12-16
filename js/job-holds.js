@@ -168,33 +168,3 @@ function jhWaitingHtml(groups) {
       }).join('')}</tbody></table>
     </div>`).join('');
 }
-// What an invoice is for: the procedures and reports on it by name, anything else as Testing
-function jhWhat(d) {
-  const on = jhTasks(d.project_id).filter(t => t.status === 'billed' && t.revenueType !== 'nocharge'
-    && (String(t.peachtreeInv || '').trim() === d.doc_number || (d.invoice_id && t.invoiceId === d.invoice_id)));
-  const named = on.filter(t => ['41', '42', '43', '44'].includes(t.salesCat));
-  return (on.length > named.length ? ['Testing'] : []).concat(named.map(t => t.name)).join(', ');
-}
-function jhPayHtml() {
-  const by = new Map();
-  jhDocs.forEach(d => { if (jhHold(d.project_id) && projects.some(p => p.id === d.project_id)) by.set(d.project_id, (by.get(d.project_id) || []).concat(d)); });
-  if (!jhLoaded) return jhSection('C.O.D. jobs', '', 'Could not load the unpaid invoices. Press Refresh to try again.');
-  if (!by.size) return '';
-  const day = iso => Math.max(0, Math.round((new Date(new Date().toDateString()) - new Date(iso + 'T00:00:00')) / 86400000));
-  const pay = typeof arCanView === 'function' && arCanView();
-  return jhSection('C.O.D. jobs: billed, holding the report until paid', by.size, 'These also show in Aged Receivables. They clear when the payment is logged.')
-    + [...by].map(([id, docs]) => ({ id, docs, n: jhNames(id) })).sort((a, b) => a.docs[0].doc_date.localeCompare(b.docs[0].doc_date)).map(j => `
-    <div class="jh-card">
-      <div class="jh-card-h">${jhJobLink(j.id, j.n.job)}<b>${jhEsc(j.n.client)}</b><span class="jh-tag red">HOLD UNTIL PAID</span><span class="jh-sp"></span>
-        <span class="jh-amt">${jhMoney(j.docs.reduce((s, d) => s + Number(d.balance == null ? d.total : d.balance), 0))}</span>
-        ${pay ? `<button class="btn" style="background:var(--green);color:#fff;font-size:11.5px;padding:5px 12px" onclick="jhGoPay('${jhEsc(j.docs[0].doc_number)}')">Receive Money</button>` : ''}</div>
-      <table class="bq-table"><tbody>${j.docs.map(d => `<tr><td><span class="jh-num" style="font-size:12px;color:var(--text)">${jhEsc(d.doc_number)}</span>${jhWhat(d) ? ' · ' + jhEsc(jhWhat(d)) : ''}</td>
-        <td style="width:210px">${d.doc_date.slice(5, 7)}/${d.doc_date.slice(8, 10)}/${d.doc_date.slice(2, 4)} · ${day(d.doc_date)} day${day(d.doc_date) !== 1 ? 's' : ''} ago</td>
-        <td style="width:190px">${d.balance == null ? '<span class="jh-sub">Check Peachtree for payment</span>' : Number(d.balance) < Number(d.total) ? `<span class="jh-sub">of ${jhMoney(d.total)}</span>` : ''}</td>
-        <td style="width:120px;text-align:right;font-family:'JetBrains Mono',monospace">${jhMoney(d.balance == null ? d.total : d.balance)}</td></tr>`).join('')}</tbody></table>
-    </div>`).join('');
-}
-function jhGoPay(doc) {
-  arTab = 'aging'; arSearch = doc;
-  openReceivablesPanel();
-}
