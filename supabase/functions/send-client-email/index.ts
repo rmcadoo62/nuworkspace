@@ -24,6 +24,8 @@
 // Caller must be signed in (Dec 14, 2026): the Authorization header must carry a
 // signed-in user's token (supabase-js functions.invoke sends it automatically)
 // or the service-role key (server-side callers). Anything else gets 401.
+// The database itself (Dec 15, 2026) sends an x-db-key header instead; it must match
+// the db_email_key secret in the Supabase vault (checked by SQL check_db_email_key).
 // Verify JWT stays OFF in the dashboard — this check replaces it.
 //
 // Response:  { success: true, id: "<resend_msg_id>" }  or  { error: "..." }
@@ -48,6 +50,19 @@ async function isSignedIn(req: Request): Promise<boolean> {
     const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
     const { data, error } = await sb.auth.getUser(token);
     return !error && !!data?.user;
+  } catch (_) {
+    return false;
+  }
+}
+
+// True when the request comes from our own database (a trigger has no user login).
+async function isOurDatabase(req: Request): Promise<boolean> {
+  const key = (req.headers.get('x-db-key') || '').trim();
+  if (!key || !SERVICE_ROLE_KEY) return false;
+  try {
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+    const { data, error } = await admin.rpc('check_db_email_key', { p_key: key });
+    return !error && data === true;
   } catch (_) {
     return false;
   }
@@ -90,7 +105,7 @@ serve(async (req: Request) => {
     return json({ error: 'RESEND_API_KEY not configured' }, 500);
   }
 
-  if (!(await isSignedIn(req))) {
+  if (!(await isSignedIn(req)) && !(await isOurDatabase(req))) {
     return json({ error: 'Not signed in' }, 401);
   }
 
