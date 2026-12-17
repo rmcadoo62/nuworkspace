@@ -9,6 +9,18 @@
 .sched-range-label{font-size:12px;font-weight:500;color:var(--text);padding:0 12px;white-space:nowrap;border-left:1px solid var(--border);border-right:1px solid var(--border);cursor:pointer;transition:background var(--transition);}
 .sched-range-label:hover{background:var(--surface3);}
 .sched-jump-date{width:0;padding:0;margin:0;border:none;background:transparent;opacity:0;pointer-events:none;}
+.sched-jump-popup{position:fixed;z-index:300;width:236px;padding:10px;background:var(--surface);border:1.5px solid var(--border);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.25);}
+.sched-jump-yearrow{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;}
+.sched-jump-yearrow .sched-nav-btn{border-radius:6px;}
+.sched-jump-year{font-size:14px;font-weight:700;color:var(--text);}
+.sched-jump-months{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;}
+.sched-jump-month{background:transparent;border:1.5px solid transparent;border-radius:6px;padding:7px 0;font-size:12px;font-weight:500;color:var(--text);cursor:pointer;font-family:'DM Sans',sans-serif;transition:background var(--transition);}
+.sched-jump-month:hover{background:var(--surface3);}
+.sched-jump-month.now{border-color:var(--border);}
+.sched-jump-month.viewing{background:var(--amber-glow);color:var(--amber);font-weight:700;}
+.sched-jump-typed{display:flex;gap:6px;margin-top:8px;padding-top:10px;border-top:1px solid var(--border);}
+.sched-jump-typed input{flex:1;min-width:0;padding:5px 8px;border:1.5px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font-size:12px;font-family:'DM Sans',sans-serif;color-scheme:light;}
+.sched-jump-typed input:focus{outline:none;border-color:var(--amber);}
 .sched-zoom-group{display:flex;background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;overflow:hidden;}
 .sched-zoom-btn{background:transparent;border:none;cursor:pointer;padding:5px 13px;font-size:11.5px;font-weight:500;color:var(--muted);transition:all var(--transition);font-family:'DM Sans',sans-serif;}
 .sched-zoom-btn:hover{color:var(--text);}

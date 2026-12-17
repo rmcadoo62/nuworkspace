@@ -1882,10 +1882,9 @@ window.schedGoToday = function() {
 
 // ---- Jump to an arbitrary date (click the range label) ----
 // Converts the picked date into the correct schedOffset for the active zoom.
-// Gantt view only — calendar view is intentionally excluded.
+// Works in both views — calendar view always runs at month zoom.
 window.schedJumpToDate = function(dateStr) {
   if (!dateStr) return;
-  if (schedView !== 'gantt') return;
   // Parse YYYY-MM-DD as a local date (avoid UTC shift from new Date(str))
   const [y, m, d] = dateStr.split('-').map(Number);
   if (!y || !m || !d) return;
@@ -1916,22 +1915,108 @@ window.schedJumpToDate = function(dateStr) {
       ? weeksApart
       : Math.floor(weeksApart / 2);
   }
-  renderSched();
+  if (schedView === 'calendar') renderSchedCalendar(); else renderSched();
 };
 
-// Open a native date picker anchored to the range label.
+// ---- Jump popup (year arrows, month grid, typed date) ----
+// Opened by clicking the range label, in Gantt or Calendar view. Year arrows
+// only change the popup; the schedule moves when a month is picked or a typed
+// date is confirmed (Enter or Go), so it doesn't jump around mid-typing.
+let schedJumpYear = null;
+
+function schedCloseJump() {
+  const pop = document.getElementById('schedJumpPopup');
+  if (pop) pop.remove();
+  document.removeEventListener('mousedown', schedJumpOutside, true);
+  document.removeEventListener('keydown', schedJumpEsc);
+  window.removeEventListener('resize', schedCloseJump);
+}
+function schedJumpOutside(e) {
+  const pop = document.getElementById('schedJumpPopup');
+  if (pop && pop.contains(e.target)) return;
+  // The label toggles the popup itself — closing here would just reopen it
+  if (e.target.closest && e.target.closest('#schedRangeLabel')) return;
+  schedCloseJump();
+}
+function schedJumpEsc(e) { if (e.key === 'Escape') schedCloseJump(); }
+
+function schedRenderJumpMonths() {
+  const grid = document.getElementById('schedJumpMonths');
+  if (!grid) return;
+  document.getElementById('schedJumpYear').textContent = schedJumpYear;
+  const range = getSchedRange();
+  const end   = addDays(range.start, range.days - 1);
+  const first = range.start.getFullYear() * 12 + range.start.getMonth();
+  const last  = end.getFullYear() * 12 + end.getMonth();
+  const now   = new Date();
+  const nowM  = now.getFullYear() * 12 + now.getMonth();
+  grid.innerHTML = '';
+  for (let m = 0; m < 12; m++) {
+    const idx = schedJumpYear * 12 + m;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sched-jump-month' + (idx >= first && idx <= last ? ' viewing' : '') + (idx === nowM ? ' now' : '');
+    b.textContent = new Date(2000, m, 1).toLocaleString('default', { month: 'short' });
+    b.onclick = () => {
+      const ds = `${schedJumpYear}-${String(m + 1).padStart(2, '0')}-01`;
+      schedCloseJump();
+      schedJumpToDate(ds);
+    };
+    grid.appendChild(b);
+  }
+}
+
+function schedJumpTyped() {
+  const inp = document.getElementById('schedJumpInput');
+  if (!inp || !inp.value) { if (inp) inp.focus(); return; } // incomplete date
+  let [y, m, d] = inp.value.split('-').map(Number);
+  if (y < 100) y += 2000; // typed a 2-digit year
+  if (y < 1900 || y > 2999) { inp.focus(); return; }
+  const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  schedCloseJump();
+  schedJumpToDate(ds);
+}
+
 window.schedOpenDatePicker = function() {
-  if (schedView !== 'gantt') return;
-  const inp = document.getElementById('schedJumpDate');
-  if (!inp) return;
-  // Seed with the current range start so the picker opens near the view
-  try {
-    const r = getSchedRange();
-    const s = r.start;
-    inp.value = `${s.getFullYear()}-${String(s.getMonth()+1).padStart(2,'0')}-${String(s.getDate()).padStart(2,'0')}`;
-  } catch(e) {}
-  if (typeof inp.showPicker === 'function') inp.showPicker();
-  else inp.focus();
+  if (document.getElementById('schedJumpPopup')) { schedCloseJump(); return; }
+  const label = document.getElementById('schedRangeLabel');
+  if (!label) return;
+  const s = getSchedRange().start;
+  schedJumpYear = s.getFullYear();
+
+  const pop = document.createElement('div');
+  pop.id = 'schedJumpPopup';
+  pop.className = 'sched-jump-popup';
+  pop.innerHTML = `
+    <div class="sched-jump-yearrow">
+      <button type="button" class="sched-nav-btn" id="schedJumpPrevYear" title="Previous year" aria-label="Previous year">&#x2039;</button>
+      <span class="sched-jump-year" id="schedJumpYear"></span>
+      <button type="button" class="sched-nav-btn" id="schedJumpNextYear" title="Next year" aria-label="Next year">&#x203A;</button>
+    </div>
+    <div class="sched-jump-months" id="schedJumpMonths"></div>
+    <div class="sched-jump-typed">
+      <input type="date" id="schedJumpInput" max="2999-12-31" aria-label="Type a date">
+      <button type="button" class="sched-today-btn" id="schedJumpGo">Go</button>
+    </div>`;
+  document.body.appendChild(pop);
+
+  document.getElementById('schedJumpPrevYear').onclick = () => { schedJumpYear--; schedRenderJumpMonths(); };
+  document.getElementById('schedJumpNextYear').onclick = () => { schedJumpYear++; schedRenderJumpMonths(); };
+  document.getElementById('schedJumpGo').onclick = schedJumpTyped;
+  const inp = document.getElementById('schedJumpInput');
+  inp.value = `${s.getFullYear()}-${String(s.getMonth()+1).padStart(2,'0')}-${String(s.getDate()).padStart(2,'0')}`;
+  inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); schedJumpTyped(); } };
+  schedRenderJumpMonths();
+
+  const r = label.getBoundingClientRect();
+  const left = r.left + r.width / 2 - pop.offsetWidth / 2;
+  pop.style.left = Math.max(8, Math.min(left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+  pop.style.top  = (r.bottom + 8) + 'px';
+
+  document.addEventListener('mousedown', schedJumpOutside, true);
+  document.addEventListener('keydown', schedJumpEsc);
+  window.addEventListener('resize', schedCloseJump);
+  inp.focus();
 };
 window.setSchedZoom = function(z, btn) {
   schedZoom = z; schedOffset = 0;
