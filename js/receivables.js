@@ -134,7 +134,7 @@ let arRun = 0, arShown = 0;
 async function arReload(quiet) {       // quiet = live update, see arLive
   const run = ++arRun;
   try {
-    const what = 'id,amount,applied_date,from_credit,undone_at,xero_status,xero_error,xero_attempt,invoices(invoice_number),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number)';
+    const what = 'id,amount,applied_date,from_credit,undone_at,xero_status,xero_error,xero_attempt,invoices(invoice_number,invoice_date,due_date),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number,doc_date,due_date)';
     const [items, notes, rec, cred] = await Promise.all([
       arAll(() => sb.from('ar_open_items').select('*').order('client_name').order('doc_date').order('doc_number').order('item_id')),
       arAll(() => sb.from('ar_notes').select('*').order('note_date', { ascending: false }).order('created_at', { ascending: false }).order('id')),
@@ -331,8 +331,14 @@ function arAgingHtml() {
     }).join('')}`;
 }
 
+// ' · 34 days' from invoice to payment. Not for credits: those aren't a payment.
+function arAppDays(a) {
+  const i = a.invoices || a.opening;
+  if (!i || a.from_credit || a.credit) return '';
+  return arAllDays({ doc_date: i.invoice_date || i.doc_date, due_date: i.due_date, paid_date: a.applied_date, status: 'paid' });
+}
 function arAppsText(list) {
-  return list.map(a => `<span class="ar-doc">${arEsc((a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number) || 'invoice')}</span> ${arFmt(arC(a.amount))}${a.from_credit ? ` <span class="ar-sub">(from on account)</span>${a.undone_at ? '' : `${arCanReceive() ? ` <button class="ar-link" onclick="arUndo('credit','${a.id}')">Undo</button>` : ''}${a.xero_status === 'pending' && a.xero_error ? ' <span class="ar-sub ar-late">not in Xero</span>' : ''}`}` : ''}`).join('<br>');
+  return list.map(a => `<span class="ar-doc">${arEsc((a.invoices && a.invoices.invoice_number) || (a.opening && a.opening.doc_number) || 'invoice')}</span> ${arFmt(arC(a.amount))}${arAppDays(a)}${a.from_credit ? ` <span class="ar-sub">(from on account)</span>${a.undone_at ? '' : `${arCanReceive() ? ` <button class="ar-link" onclick="arUndo('credit','${a.id}')">Undo</button>` : ''}${a.xero_status === 'pending' && a.xero_error ? ' <span class="ar-sub ar-late">not in Xero</span>' : ''}`}` : ''}`).join('<br>');
 }
 function arReceiptsHtml() {
   const q = arSearch.trim().toLowerCase();
@@ -360,7 +366,7 @@ function arReceiptsHtml() {
   })).filter(r => !q || r.find.includes(q)).sort((a, b) => b.date.localeCompare(a.date));
   if (!rows.length) return `<div class="ar-empty">${q ? 'No receipts match that search.' : 'No money logged yet.'}</div>`;
   return `<div class="ar-cust"><div class="ar-scroll"><table class="ar-table">
-    <colgroup><col style="width:80px"><col style="width:190px"><col style="width:150px"><col style="width:105px"><col style="width:230px"><col style="width:115px"><col style="width:150px"><col></colgroup>
+    <colgroup><col style="width:80px"><col style="width:190px"><col style="width:150px"><col style="width:105px"><col style="width:270px"><col style="width:115px"><col style="width:150px"><col></colgroup>
     <thead><tr><th>Received</th><th>Customer</th><th>Payment</th><th class="n">Amount</th><th>Paid</th><th>Logged by</th><th>Xero</th><th></th></tr></thead>
     <tbody>${rows.map(r => `<tr class="${r.undone ? 'ar-undone' : ''}">${r.html}</tr>`).join('')}</tbody></table></div></div>`;
 }

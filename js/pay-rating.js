@@ -5,11 +5,11 @@
 //   Job → Invoicing   PAID date or OPEN, and how many days, on every invoice
 //   Receivables → All Invoices uses prFor() for the line on top of a customer search
 //
-// The scale lives in SQL: client_pay_ratings() in 2026-12-17b_pay_rating.sql.
+// The scale lives in SQL: client_pay_ratings() in 2026-12-17d_pay_rating_average.sql.
 // It is a guide only. Nothing is blocked by it.
 // ============================================================================
 
-let prMap = null;            // client id -> { color, n, days, late, on_time, since }
+let prMap = null;            // client id -> { color, n, late, on_time, since }
 let prTime = 0, prPending = null;
 
 const PR_COLORS = { green: ['Green', 'var(--green)'], yellow: ['Yellow', '#e0a800'], red: ['Red', 'var(--red)'] };
@@ -37,8 +37,11 @@ async function prLoad() {
   await prPending;
 }
 
-function prLate(d) { return d > 0 ? `${d} day${d !== 1 ? 's' : ''} past terms` : d < 0 ? `${-d} day${d !== -1 ? 's' : ''} early` : 'right on terms'; }
-function prText(r) { return `usually pays in ${r.days} days, ${prLate(r.late)} · ${r.on_time} of ${r.n} on time`; }
+// late = average days late; on time or early counts as zero (Russ, Dec 17)
+function prText(r) {
+  const d = Number(r.late) || 0;
+  return `${d ? `averages ${d} day${d !== 1 ? 's' : ''} late` : 'always pays on time'} · ${r.on_time} of ${r.n} on time`;
+}
 function prBadge(clientId) {
   const r = prFor(clientId);
   if (!r) return prMap ? '<span style="color:var(--muted)" title="Fewer than 3 paid invoices">No rating yet</span>' : '<span style="color:var(--muted)">—</span>';
