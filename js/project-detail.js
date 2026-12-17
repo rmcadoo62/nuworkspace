@@ -3529,9 +3529,9 @@ function renderInvoicingPanel(projId) {
                 <div style="font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);">
                   ${wsInvId ? '&#x1F9FE; Workspace Invoice <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>'
                     : invNum ? '&#x1F4CB; Peachtree Inv # <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>' : '<span style="color:var(--muted);font-style:italic">No Invoice # Assigned</span>'}
+                  ${invNum ? `<span class="pr-inv-tag" data-doc="${escHtmlAcct(invNum)}" style="margin-left:10px;text-transform:none;letter-spacing:0"></span>` : ''}
                 </div>
                 <div style="display:flex;align-items:center;gap:8px">
-                  ${invNum ? `<span class="pr-inv-tag" data-doc="${escHtmlAcct(invNum)}"></span>` : ''}
                   ${wsInvId ? `<span class="ws-xero-tag" data-inv="${wsInvId}"></span><button class="inv-mark-btn" onclick="invViewPdfById('${wsInvId}')">&#x1F4C4; View PDF</button>` : ''}
                   ${wsInvId && typeof invCanVoid === 'function' && invCanVoid() ? `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="invVoidPrompt('${wsInvId}','${invNum}','${projId}')">&#x26D4; Void</button>` : ''}
                   <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--green);">${fmt$(grpTotal)}</div>

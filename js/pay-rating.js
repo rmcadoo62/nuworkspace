@@ -75,7 +75,7 @@ function prPill(r) {
   const col = paid ? (d && d.over ? 'var(--amber)' : 'var(--green)') : (d && d.over ? 'var(--red)' : 'var(--muted)');
   const txt = (paid ? 'PAID' + (r.paid_date ? ' ' + prDate(r.paid_date) : '') : r.status === 'partial' ? 'PARTLY PAID' : 'OPEN') + (d ? ' · ' + d.text : '');
   const tip = r.due_date ? 'Due ' + prDate(r.due_date) + (d && d.over ? `, ${d.over} day${d.over !== 1 ? 's' : ''} ${paid ? 'late' : 'past due'}` : '') : '';
-  return `<span title="${prEsc(tip)}" style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;border:1px solid ${col};color:${col};white-space:nowrap">${txt}</span>`;
+  return `<span title="${prEsc(tip)}" style="font-size:12px;font-weight:700;padding:3px 10px;border-radius:11px;border:1px solid ${col};color:${col};white-space:nowrap">${txt}</span>`;
 }
 // Job Invoicing tab: <span class="pr-inv-tag" data-doc="23400"> placeholders
 async function prFillJobTags(projId) {

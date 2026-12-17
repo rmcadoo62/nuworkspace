@@ -20,7 +20,7 @@ language sql immutable set search_path = public as $$
   select coalesce(substring(p from '[0-9]+')::int, 0)
 $$;
 
-create or replace view public.invoice_list as
+create or replace view public.invoice_list with (security_invoker = true) as
 with pay as (
   select a.invoice_id, a.opening_item_id, sum(a.amount) as amt, max(a.applied_date) as dt,
          string_agg(distinct coalesce(r.reference, ci.doc_number), ', ') as ref
