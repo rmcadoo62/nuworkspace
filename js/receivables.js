@@ -148,6 +148,7 @@ async function arReload(quiet) {       // quiet = live update, see arLive
     if (run < arShown) return;         // a newer load is already on screen
     arShown = run;
     arAllYears = null; arAllRows = {}; arAllHits = null;   // All Invoices reloads too
+    if (typeof prStale === 'function') prStale();          // how customers pay (pay-rating.js)
     if (typeof jhStale === 'function') jhStale();          // job header and Billing Queue re-check what is unpaid
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
     if (quiet && document.getElementById('arList')) await arRefreshList(); else arRender();
@@ -696,7 +697,7 @@ function arPrint() {
 // All Invoices: master list by year and month. Only the years that are open are
 // loaded. A search, status or date looks through every year.
 // ---------------------------------------------------------------------------
-const AR_ALL_COLS = 'source,invoice_id,opening_item_id,doc_number,doc_date,year,client_name,project_id,job_number,customer_po,total,balance,status,paid_date,paid_ref,xero_invoice_id,xero_status,xero_push_error,has_pdf';
+const AR_ALL_COLS = 'client_id,due_date,source,invoice_id,opening_item_id,doc_number,doc_date,year,client_name,project_id,job_number,customer_po,total,balance,status,paid_date,paid_ref,xero_invoice_id,xero_status,xero_push_error,has_pdf';
 const AR_ALL_MAX = 1000;
 const AR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 let arAllYears = null;       // [{year,n,total,balance}]
@@ -747,8 +748,9 @@ async function arAllRender(quiet) {     // quiet: no Loading… in between
       }
       const r = arAllHits.rows;
       if (!r.length) { el.innerHTML = '<div class="ar-empty">No invoices match.</div>'; return; }
+      if (typeof prLoad === 'function') { await prLoad(); if (stale()) return; }
       const s = arAllSum(r), few = r.length <= 200;
-      el.innerHTML = `<div class="ar-all-sum"><b>${arAllHits.more ? 'Newest ' + AR_ALL_MAX.toLocaleString('en-US') : r.length.toLocaleString('en-US')} invoice${r.length !== 1 ? 's' : ''}</b>
+      el.innerHTML = arAllPays(r) + `<div class="ar-all-sum"><b>${arAllHits.more ? 'Newest ' + AR_ALL_MAX.toLocaleString('en-US') : r.length.toLocaleString('en-US')} invoice${r.length !== 1 ? 's' : ''}</b>
         <span>Total <b>$${arFmt(s.t)}</b></span><span>Still owed <b>$${arFmt(s.b)}</b></span>${arAllHits.more ? '<span class="ar-late">There are more. Narrow the dates to see them.</span>' : ''}
         <div class="ar-spacer"></div><button class="ar-link" onclick="arAllExport()">Export to Excel</button></div>` + arAllMonths(r, few, true);
       return;
@@ -808,9 +810,20 @@ function arAllMonths(rows, allOpen, hits) {
 function arAllTogY(y) { if (!arAllOpenY.delete(y)) arAllOpenY.add(y); arAllRender(); }
 function arAllTogM(k) { if (!arAllOpenM.delete(k)) arAllOpenM.add(k); arAllRender(); }
 
+function arAllDays(r) {                // ' · 34 days', amber when it ran past the due date
+  const d = typeof prDays === 'function' && prDays(r);
+  return d ? ` <span class="ar-sub"${d.over ? ` style="color:var(--amber)" title="${d.over} day${d.over !== 1 ? 's' : ''} past terms"` : ''}>· ${d.text}</span>` : '';
+}
+// One customer in the search: how they pay
+function arAllPays(rows) {
+  const id = rows[0].client_id;
+  if (!id || typeof prFor !== 'function' || rows.some(r => r.client_id !== id)) return '';
+  const c = (typeof clientStore !== 'undefined' ? clientStore : []).find(x => x.id === id), p = prFor(id);
+  return `<div class="ar-all-sum"><b>${arEsc(rows[0].client_name || '')}</b>${c && c.terms ? `<span>${arEsc(c.terms)}</span>` : ''}${prBadge(id)}${p ? `<span>${arEsc(prText(p))}</span>` : ''}</div>`;
+}
 function arAllStatus(r) {
   if (r.status === 'void') return '<span class="ar-sub">Void</span>';
-  if (r.status === 'paid') return `<span class="ar-neg">Paid</span>${r.paid_date ? ` <span class="ar-sub">${arDate(r.paid_date)}</span>` : ''}`;
+  if (r.status === 'paid') return `<span class="ar-neg">Paid</span>${r.paid_date ? ` <span class="ar-sub">${arDate(r.paid_date)}</span>${arAllDays(r)}` : ''}`;
   if (r.status === 'partial') return 'Partly paid';
   if (r.status === 'unknown') return '<span class="ar-sub" title="Billed in Peachtree after the last load. Paid or open shows after the next load.">See Peachtree</span>';
   return 'Open';
@@ -824,7 +837,7 @@ function arAllWhere(r) {
 }
 function arAllTable(rows) {
   return `<div class="ar-scroll"><table class="ar-table ar-all-tb">
-    <colgroup><col style="width:104px"><col style="width:86px"><col><col style="width:230px"><col style="width:112px"><col style="width:112px"><col style="width:124px"><col style="width:120px"></colgroup>
+    <colgroup><col style="width:104px"><col style="width:86px"><col><col style="width:230px"><col style="width:112px"><col style="width:112px"><col style="width:184px"><col style="width:120px"></colgroup>
     <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Job / PO</th><th class="n">Total</th><th class="n">Balance</th><th>Status</th><th>Where</th></tr></thead>
     <tbody>${rows.map(r => {
       const open = arAllOpenD.has(r.doc_number), multi = /,/.test(r.job_number || ''), late = r.source === 'workspace' && !r.xero_invoice_id && r.xero_push_error && r.status !== 'void';

@@ -498,6 +498,7 @@ function renderInfoSheet(projId) {
               <div class="info-field-value${canEditInfo ? ' info-click-edit' : ''}" id="ifv-terms"
                 ${canEditInfo ? `onclick="inlineEditTerms('${projId}','${cl.id}',this)" title="Saved on the client, for all its jobs" style="cursor:pointer"` : ''}>${escHtmlAcct(cl.terms || 'Net 30')}</div>
             </div>
+            ${typeof prInfoField === 'function' ? prInfoField(cl.id) : ''}
             <div class="info-field" data-key="acctEmail">
               <div class="info-field-label">Accounting Email</div>
               <div class="info-field-value${canEditInfo ? ' info-click-edit' : ''}" id="ifv-acctEmail"
@@ -794,6 +795,7 @@ function inlineEditTerms(projId, clientId, el) {
     const { error } = await sb.from('clients').update({ terms: val }).eq('id', clientId);
     if (error) { renderInfoSheet(projId); toast('⚠ Could not save: ' + error.message); return; }
     cl.terms = val;
+    if (typeof prStale === 'function') prStale();   // the rating goes by the terms
     renderInfoSheet(projId);
     renderProjStickyHeader(projId);
     toast('✓ ' + cl.name + ' is now ' + val + ' on all its jobs');
@@ -3529,6 +3531,7 @@ function renderInvoicingPanel(projId) {
                     : invNum ? '&#x1F4CB; Peachtree Inv # <span style="color:var(--text);font-family:\'JetBrains Mono\',monospace;font-size:12px;font-weight:600;text-transform:none;letter-spacing:0">'+invNum+'</span>' : '<span style="color:var(--muted);font-style:italic">No Invoice # Assigned</span>'}
                 </div>
                 <div style="display:flex;align-items:center;gap:8px">
+                  ${invNum ? `<span class="pr-inv-tag" data-doc="${escHtmlAcct(invNum)}"></span>` : ''}
                   ${wsInvId ? `<span class="ws-xero-tag" data-inv="${wsInvId}"></span><button class="inv-mark-btn" onclick="invViewPdfById('${wsInvId}')">&#x1F4C4; View PDF</button>` : ''}
                   ${wsInvId && typeof invCanVoid === 'function' && invCanVoid() ? `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="invVoidPrompt('${wsInvId}','${invNum}','${projId}')">&#x26D4; Void</button>` : ''}
                   <div style="font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--green);">${fmt$(grpTotal)}</div>
@@ -3549,6 +3552,7 @@ function renderInvoicingPanel(projId) {
     })() : ''}
   `;
   if (typeof invFillXeroTags === 'function') invFillXeroTags();
+  if (typeof prFillJobTags === 'function') prFillJobTags(projId);
 }
 
 async function showBilledAuditModal(monthKey, monthLabel) {
