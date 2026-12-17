@@ -114,8 +114,19 @@ function renderDashboard() {
   const totalBilled  = chartData[chartData.length - 1] || 0; // current month from chart
   // Note: totalBilledAllProjects is the accurate all-time total across all projects
   // Sum ALL billed tasks directly — not just those with a date
-  const _openProjIds = new Set(projects.filter(p => (projectInfo[p.id]||{}).status !== 'closed' && !p.is_internal).map(p => p.id));
-  const readyToBill  = taskStore.filter(t => t.status === 'complete' && _openProjIds.has(t.proj)).reduce((s,t) => s + (t.fixedPrice||0), 0);
+  // Same rule as the Billing Queue (jhBill in job-holds.js), so the two pages always agree:
+  // ready = can be billed now; waiting = done, but held (Need Updated PO, Bill When Complete).
+  const _doneByJob = {};
+  taskStore.forEach(t => {
+    if (t.status !== 'complete' || t.revenueType === 'nocharge' || (projectInfo[t.proj]||{}).status === 'closed') return;
+    (_doneByJob[t.proj] = _doneByJob[t.proj] || []).push(t);
+  });
+  let readyToBill = 0, waitingToBill = 0;
+  Object.keys(_doneByJob).forEach(projId => {
+    const b = jhBill(projId, _doneByJob[projId]);
+    readyToBill   += b.ready.reduce((s,t) => s + (t.fixedPrice||0), 0);
+    waitingToBill += b.held.reduce((s,h) => s + (h.t.fixedPrice||0), 0);
+  });
   const fmt$ = n => '$' + (n||0).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0});
 
   // ── Quarterly billed data (Jan 2024 → current year) — used by Quarterly view ──
@@ -193,7 +204,7 @@ function renderDashboard() {
             <button id="billedBtnMonthly"   onclick="setBilledView('monthly')"   style="font-size:11px;padding:3px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;font-family:'DM Sans',sans-serif;font-weight:600">Monthly</button>
             <button id="billedBtnQuarterly" onclick="setBilledView('quarterly')" style="font-size:11px;padding:3px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;font-family:'DM Sans',sans-serif;font-weight:600">Quarterly</button>
           </div>
-          <span style="margin-left:12px;font-size:13px;font-family:monospace;color:var(--green);letter-spacing:0;text-transform:none;font-weight:700">${fmt$(totalBilled)} this month</span><span style="font-size:11px;font-family:'JetBrains Mono',monospace;color:#c084fc;letter-spacing:0;text-transform:none;font-weight:600;margin-left:12px">${fmt$(readyToBill)} ready to bill</span></div>
+          <span style="margin-left:12px;font-size:13px;font-family:monospace;color:var(--green);letter-spacing:0;text-transform:none;font-weight:700">${fmt$(totalBilled)} this month</span><span style="font-size:11px;font-family:'JetBrains Mono',monospace;color:#c084fc;letter-spacing:0;text-transform:none;font-weight:600;margin-left:12px">${fmt$(readyToBill)} ready to bill</span>${waitingToBill ? `<span style="font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--amber);letter-spacing:0;text-transform:none;font-weight:600;margin-left:12px" title="Done, but on hold. See Waiting to bill in the Billing Queue.">${fmt$(waitingToBill)} waiting</span>` : ''}</div>
         <canvas id="billedByMonthChart" height="110"></canvas>
       </div>
     </div>
