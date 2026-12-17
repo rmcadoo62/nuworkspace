@@ -17,6 +17,8 @@
 // Xero (2026-12-15h_receipts_to_xero.sql, xero edge function): each receipt dated
 // Jan 1, 2027 or later is sent right after it is saved, and again nightly if it failed.
 // Aging is by invoice date.
+// Live (2026-12-17_receivables_live.sql): a payment, credit, undo or invoice saved by
+// someone else shows here on its own. See arLive. Follow-up notes still need a refresh.
 //
 // Permissions: view_receivables = look only; record_payments = look, receive,
 // apply, undo and write notes.
@@ -87,7 +89,35 @@ async function openReceivablesPanel(el) {
   if (!body) return;
   if (!arCanView()) { body.innerHTML = '<div class="ar-empty">Your role does not include Receivables.</div>'; return; }
   if (!body.innerHTML) body.innerHTML = '<div class="ar-empty">Loading…</div>';
+  arLiveStart();
   await arReload();
+}
+
+// ---------------------------------------------------------------------------
+// Live updates. One save writes several rows, so wait for them to settle and
+// reload once. Only the list is redrawn: the tab, the search box and any open
+// window are left alone.
+// ---------------------------------------------------------------------------
+let arLiveCh = null, arLiveTimer = null, arLiveDown = false;
+function arLiveStart() {
+  if (arLiveCh || !sb) return;
+  arLiveCh = sb.channel('rt-receivables')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_receipts' }, arLive)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'receipt_applications' }, arLive)
+    // Sent from the Billing Queue, voided, or marked in Xero
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'invoices' }, arLive)
+    .subscribe(status => {
+      if (status === 'SUBSCRIBED') { if (arLiveDown) { arLiveDown = false; arLive(); } }
+      else arLiveDown = true;      // dropped: catch up when it is back
+    });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') arLive(); });
+}
+function arLive() {
+  clearTimeout(arLiveTimer);
+  arLiveTimer = setTimeout(() => {
+    // Opening the page always reloads, so nothing to do while it is closed
+    if (document.getElementById('panel-receivables')?.classList.contains('active') && arCanView()) arReload(true);
+  }, 500);
 }
 
 async function arAll(make) {           // past the 1,000-row limit
@@ -100,7 +130,9 @@ async function arAll(make) {           // past the 1,000-row limit
   }
 }
 
-async function arReload() {
+let arRun = 0, arShown = 0;
+async function arReload(quiet) {       // quiet = live update, see arLive
+  const run = ++arRun;
   try {
     const what = 'id,amount,applied_date,from_credit,undone_at,xero_status,xero_error,xero_attempt,invoices(invoice_number),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number)';
     const [items, notes, rec, cred] = await Promise.all([
@@ -113,12 +145,15 @@ async function arReload() {
     ]);
     if (rec.error) throw rec.error;
     if (cred.error) throw cred.error;
+    if (run < arShown) return;         // a newer load is already on screen
+    arShown = run;
     arAllYears = null; arAllRows = {}; arAllHits = null;   // All Invoices reloads too
     if (typeof jhStale === 'function') jhStale();          // job header and Billing Queue re-check what is unpaid
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
-    arRender();
+    if (quiet && document.getElementById('arList')) await arRefreshList(); else arRender();
   } catch (e) {
     console.error('[receivables]', e);
+    if (quiet) return;                 // keep what is on screen
     const body = document.getElementById('receivablesBody');
     if (body) body.innerHTML = `<div class="ar-empty">Could not load receivables: ${arEsc(e.message || e)}<br><button class="btn btn-ghost" onclick="arReload()">Try again</button></div>`;
   }
@@ -196,6 +231,16 @@ async function arPushXero(asked) {
   await arReload();
 }
 
+async function arRefreshList() {       // live update: redraw the list only
+  const x = document.getElementById('arXero');
+  if (x && !arPushing) x.innerHTML = arXeroBanner();
+  if (arTab !== 'all') { arRenderList(); return; }
+  await arAllRender(true);
+  const docs = [...arAllOpenD];        // open invoices show their payments, so reload those too
+  if (!docs.length) return;
+  await Promise.all(docs.map(arAllLoadDetail));
+  if (arTab === 'all') arAllRender(true);
+}
 function arSetTab(t) { arTab = t; arRender(); }
 function arRenderList() {
   if (arTab === 'all') { arAllRender(); return; }
@@ -679,7 +724,7 @@ function arAllBar() {
   </div>`;
 }
 
-async function arAllRender() {
+async function arAllRender(quiet) {     // quiet: no Loading… in between
   const el = document.getElementById('arList');
   if (!el) return;
   const run = ++arAllRun, stale = () => run !== arAllRun || arTab !== 'all' || !document.getElementById('arList');
@@ -687,7 +732,7 @@ async function arAllRender() {
     if (arAllFiltered()) {
       const key = arAllKey();
       if (!arAllHits || arAllHits.key !== key) {
-        el.innerHTML = '<div class="ar-empty">Looking…</div>';
+        if (!quiet) el.innerHTML = '<div class="ar-empty">Looking…</div>';
         let q = sb.from('invoice_list').select(AR_ALL_COLS);
         const t = arSearch.trim().toLowerCase();
         if (t) q = q.ilike('find', '%' + t.replace(/[\\%_]/g, '\\$&').replace(/\*/g, '_') + '%');
@@ -709,7 +754,7 @@ async function arAllRender() {
       return;
     }
     if (!arAllYears) {
-      el.innerHTML = '<div class="ar-empty">Loading…</div>';
+      if (!quiet) el.innerHTML = '<div class="ar-empty">Loading…</div>';
       const { data, error } = await sb.from('invoice_list_years').select('*').order('year', { ascending: false });
       if (stale()) return;
       if (error) throw error;
@@ -722,7 +767,7 @@ async function arAllRender() {
     if (!arAllYears.length) { el.innerHTML = '<div class="ar-empty">No invoices yet.</div>'; return; }
     const need = [...arAllOpenY].filter(y => !arAllRows[y] && arAllYears.some(x => x.year === y));
     if (need.length) {
-      arAllDraw(el);
+      if (!quiet) arAllDraw(el);
       const got = await Promise.all(need.map(y => arAll(() => sb.from('invoice_list').select(AR_ALL_COLS).eq('year', y).order('doc_date', { ascending: false }).order('doc_number', { ascending: false }))));
       need.forEach((y, k) => { arAllRows[y] = got[k]; });
       if (arAllOpenM.delete('newest') && got[0] && got[0][0]) arAllOpenM.add(got[0][0].doc_date.slice(0, 7));
@@ -799,6 +844,10 @@ async function arAllDetail(doc) {
   arAllOpenD.add(doc);
   delete arAllDet[doc];
   arAllRender();
+  await arAllLoadDetail(doc);
+  if (arTab === 'all' && arAllOpenD.has(doc)) arAllRender();
+}
+async function arAllLoadDetail(doc) {
   const r = arAllFind(doc);
   if (!r) return;
   try {
@@ -819,7 +868,6 @@ async function arAllDetail(doc) {
       ${r.source === 'peachtree' && L.length && sum !== arC(r.total) ? `<div class="ar-sub">The tasks here add up to ${arFmt(sum)}. Peachtree billed ${arFmt(arC(r.total))}.</div>` : ''}</div>
       <div><b>Payments</b>${pay || '<div class="ar-sub">Nothing yet</div>'}${r.has_pdf && typeof invViewPdfById === 'function' ? `<div style="margin-top:8px"><button class="ar-link" onclick="invViewPdfById('${arEsc(r.invoice_id)}')">View PDF</button></div>` : ''}</div></div>`;
   } catch (e) { arAllDet[doc] = `<span class="ar-late">Could not load the details: ${arEsc(e.message || e)}</span>`; }
-  if (arTab === 'all' && arAllOpenD.has(doc)) arAllRender();
 }
 
 function arAllExport(year) {
