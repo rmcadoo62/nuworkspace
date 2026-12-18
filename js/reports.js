@@ -107,7 +107,7 @@ async function renderBillingQueue() {
         <a href="#" class="bq-proj-badge" style="font-size:12px;padding:3px 9px;text-decoration:none;color:var(--blue);cursor:pointer" onclick="event.preventDefault();selectProjectById('${g.projId}')" title="Open job ${bqEsc(g.projName)}">${bqEsc(g.projName)} &#x2197;</a>
         <span style="font-weight:600;font-size:13.5px">${bqEsc(g.clientName)}</span>
         ${g.po ? `<span style="font-size:11.5px;color:var(--muted)">PO ${bqEsc(g.po)}</span>` : ''}
-        ${g.cod ? '<span class="jh-tag amber" title="Procedures and reports are not sent until they are paid for">Hold Until Paid</span>' : ''}
+        ${g.cod ? '<span class="jh-tag blue" title="Keep working. Procedures and reports go to the customer after they are paid for.">Send After Paid</span>' : ''}
         ${g.needPo ? `<span style="font-size:11px;font-weight:700;color:var(--red);background:rgba(208,64,64,0.10);border:1px solid rgba(208,64,64,0.35);border-radius:12px;padding:2px 9px" title="This job needs an updated PO">&#x26A0; Need Updated PO</span>` : ''}
         <span style="flex:1"></span>
         <span style="font-size:11.5px;color:var(--muted)">${note}</span>

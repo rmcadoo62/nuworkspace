@@ -768,7 +768,7 @@ async function inlineEditAccountingEmail(projId, clientId, el) {
 
 // Payment terms are stored on the client (clients.terms), the same value as the client
 // card, so a change here applies to every job for that customer. C.O.D. turns on
-// Hold Reports Until Paid (job-holds.js).
+// Send Reports After Paid (job-holds.js).
 function inlineEditTerms(projId, clientId, el) {
   if (!requireInfoEdit()) return;
   if (el.querySelector('select')) return;
@@ -3389,7 +3389,7 @@ function renderProjStickyHeader(projId) {
     (info.startDate||info.endDate ? '<span style="font-size:11px;color:var(--muted);font-family:\"JetBrains Mono\",monospace">'+fmtDate(info.startDate)+(info.startDate&&info.endDate?' → ':'')+fmtDate(info.endDate)+'</span>' : '')+
     (info.creditHold ? '<div class="credit-hold-checkbox-wrap active" onclick="toggleCreditHold(\''+projId+'\')"><span>⚠ CREDIT HOLD</span></div>' :
       '<div class="credit-hold-checkbox-wrap" onclick="toggleCreditHold(\''+projId+'\')"><span>Credit Hold</span></div>')+
-    jhChips(projId)+   // Need Updated PO, Bill When Complete, Hold Reports Until Paid (job-holds.js)
+    jhChips(projId)+   // Need Updated PO, Bill When Complete, Send Reports After Paid (job-holds.js)
     '<div style="margin-left:auto;display:flex;gap:6px;flex-shrink:0">'+
     
     ((typeof can === 'function' && can('delete_projects')) ? '<button class="info-edit-btn" onclick="confirmDeleteProject(\x27'+projId+'\x27)" style="color:var(--red);border-color:rgba(208,64,64,0.3)">&#x1F5D1; Delete</button>' : '')+

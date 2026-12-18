@@ -135,13 +135,14 @@ async function arReload(quiet) {       // quiet = live update, see arLive
   const run = ++arRun;
   try {
     const what = 'id,amount,applied_date,from_credit,undone_at,xero_status,xero_error,xero_attempt,invoices(invoice_number,invoice_date,due_date),opening:ar_opening_items!receipt_applications_opening_item_id_fkey(doc_number,doc_date,due_date)';
-    const [items, notes, rec, cred] = await Promise.all([
+    const [items, notes, rec, cred, prom] = await Promise.all([
       arAll(() => sb.from('ar_open_items').select('*').order('client_name').order('doc_date').order('doc_number').order('item_id')),
       arAll(() => sb.from('ar_notes').select('*').order('note_date', { ascending: false }).order('created_at', { ascending: false }).order('id')),
       sb.from('customer_receipts').select('*,clients(name),receipt_applications(' + what + ')')
         .order('received_date', { ascending: false }).order('created_at', { ascending: false }).limit(300),
       sb.from('receipt_applications').select(what + ',created_by_email,undo_reason,credit:ar_opening_items!receipt_applications_credit_item_id_fkey(doc_number,clients(name))')
         .not('credit_item_id', 'is', null).order('created_at', { ascending: false }).limit(100),
+      sb.from('task_releases').select('id,project_id,doc_number,invoice_id,check_no,promised_on,reminded_at,tasks(name,task_num)'),   // sent on a promised check (job-holds.js)
     ]);
     if (rec.error) throw rec.error;
     if (cred.error) throw cred.error;
@@ -151,6 +152,8 @@ async function arReload(quiet) {       // quiet = live update, see arLive
     if (typeof prStale === 'function') prStale();          // how customers pay (pay-rating.js)
     if (typeof jhStale === 'function') jhStale();          // job header and Billing Queue re-check what is unpaid
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
+    if (prom.error) console.warn('[receivables] promises', prom.error.message);
+    arPromises = prom.data || [];
     if (quiet && document.getElementById('arList')) await arRefreshList(); else arRender();
   } catch (e) {
     console.error('[receivables]', e);
@@ -273,6 +276,56 @@ function arItemNotes(i) {
   return arNotes.filter(n => i.item_type === 'invoice' ? n.invoice_id === i.item_id
     : i.item_type.startsWith('opening') ? n.opening_item_id === i.item_id : false);
 }
+// A procedure on this invoice went out on a promised check: show the check and date.
+// One check covers the invoice, so Edit changes every procedure released on it.
+// The release itself is made from the procedure's tag on the job (job-holds.js).
+let arPromises = [];
+function arCanPromise() { return typeof can === 'function' && (can('record_payments') || can('create_invoices')); }
+function arPromiseRows(i) {
+  if (!arIsInv(i)) return [];
+  return arPromises.filter(x => i.item_type === 'invoice' ? x.invoice_id === i.item_id : (x.project_id === i.project_id && x.doc_number === i.doc_number));
+}
+function arPromise(i) {
+  const rows = arPromiseRows(i), p = rows[0];
+  if (!p) return '';
+  const late = new Date(p.promised_on + 'T12:00:00'); late.setDate(late.getDate() + 3);
+  const what = rows.map(x => x.tasks ? x.tasks.name : '').filter(Boolean).join(', ');
+  return `<div class="ar-sub${late.toISOString().slice(0, 10) < arToday() ? ' ar-late' : ''}" title="Sent before payment: ${arEsc(what)}">Check${p.check_no ? ' ' + arEsc(p.check_no) : ''} promised ${arDate(p.promised_on)}${arCanPromise() ? ` <button class="ar-link" onclick="arPromiseEdit('${i.item_id}')">Edit</button>` : ''}</div>`;
+}
+function arPromiseEdit(itemId) {
+  const i = arItems.find(x => x.item_id === itemId), rows = i ? arPromiseRows(i) : [];
+  if (!rows.length) return;
+  const p = rows[0];
+  document.getElementById('jhRelModal')?.remove();
+  const m = document.createElement('div');
+  m.id = 'jhRelModal'; m.className = 'jh-modal-bg';
+  m.onclick = ev => { if (ev.target === m) m.remove(); };
+  m.innerHTML = `<div class="jh-modal">
+    <div class="jh-modal-t">Promised check · ${arEsc(i.doc_number)}</div>
+    <div class="jh-modal-s">Sent before payment: <b>${arEsc(rows.map(x => x.tasks ? x.tasks.name : '').filter(Boolean).join(', '))}</b>. Logging the payment with Receive Money clears it.</div>
+    <label class="jh-f">Check number<input id="arPrCk" type="text" maxlength="40" value="${arEsc(p.check_no || '')}"></label>
+    <label class="jh-f">Promised by<input id="arPrDt" type="date" value="${arEsc(p.promised_on)}"></label>
+    <div class="jh-modal-b"><span class="jh-sp"></span>
+      <button class="btn btn-ghost" onclick="document.getElementById('jhRelModal').remove()">Cancel</button>
+      <button class="btn btn-primary" onclick="arPromiseSave('${itemId}')">Save</button></div></div>`;
+  document.body.appendChild(m);
+  document.getElementById('arPrCk').focus();
+}
+async function arPromiseSave(itemId) {
+  if (!arCanPromise()) { toast('⚠ You need the Record Payments permission'); return; }
+  const i = arItems.find(x => x.item_id === itemId), rows = i ? arPromiseRows(i) : [];
+  const ck = document.getElementById('arPrCk').value.trim(), dt = document.getElementById('arPrDt').value;
+  if (!dt) { toast('⚠ Enter the date the check was promised by'); return; }
+  const upd = { check_no: ck || null, promised_on: dt };
+  if (dt !== rows[0].promised_on) upd.reminded_at = null;   // new date: remind again if this one is missed
+  const { data, error } = await sb.from('task_releases').update(upd).in('id', rows.map(x => x.id)).select('id,check_no,promised_on,reminded_at');
+  if (error) { toast('⚠ Not saved: ' + error.message); return; }
+  (data || []).forEach(d => Object.assign(arPromises.find(x => x.id === d.id) || {}, d));
+  document.getElementById('jhRelModal')?.remove();
+  if (typeof jhStale === 'function') jhStale();   // task tags pick up the new check number
+  toast('Saved');
+  await arRefreshList();
+}
 function arLabel(i) {
   if (i.item_type === 'on_account') return 'On account · ' + i.doc_number;
   if (i.item_type === 'opening_credit') return 'Credit · ' + i.doc_number;
@@ -317,7 +370,7 @@ function arAgingHtml() {
             const part = arIsInv(i) && bal !== arC(i.original_amount) ? `<div class="ar-sub">of ${arFmt(arC(i.original_amount))}</div>` : '';
             const late = arIsInv(i) && i.due_date && i.due_date < arToday();
             return `<tr>
-              <td class="ar-doc">${arEsc(arLabel(i))}</td>
+              <td class="ar-doc">${arEsc(arLabel(i))}${arPromise(i)}</td>
               <td>${arDate(i.doc_date)}</td>
               <td>${arRef(i)}</td>
               <td>${arEsc(i.terms || '')}${late ? `<div class="ar-sub ar-late">due ${arDate(i.due_date)}</div>` : ''}</td>

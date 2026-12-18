@@ -2132,7 +2132,7 @@ const AUDIT_FIELD_DEFS = {
     { key: 'credit_hold',   label: 'Credit Hold' },
     { key: 'need_updated_po',label: 'Need Updated PO' },
     { key: 'bill_when_complete',label: 'Bill When Complete' },
-    { key: 'hold_reports',  label: 'Hold Reports Until Paid' },
+    { key: 'hold_reports',  label: 'Send Reports After Paid' },
     { key: 'pm',            label: 'PM Assignment' },
     { key: 'contract_amount',label: 'Contract Amount' },
     { key: 'primary_contact',label: 'Primary Contact' },
