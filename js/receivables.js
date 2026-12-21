@@ -142,7 +142,7 @@ async function arReload(quiet) {       // quiet = live update, see arLive
         .order('received_date', { ascending: false }).order('created_at', { ascending: false }).limit(300),
       sb.from('receipt_applications').select(what + ',created_by_email,undo_reason,credit:ar_opening_items!receipt_applications_credit_item_id_fkey(doc_number,clients(name))')
         .not('credit_item_id', 'is', null).order('created_at', { ascending: false }).limit(100),
-      sb.from('task_releases').select('id,project_id,doc_number,invoice_id,check_no,promised_on,reminded_at,tasks(name,task_num)'),   // sent on a promised check (job-holds.js)
+      sb.from('task_releases').select('id,task_id,project_id,doc_number,invoice_id,check_no,promised_on,reminded_at,tasks(name,task_num)'),   // sent on a promised check (job-holds.js)
     ]);
     if (rec.error) throw rec.error;
     if (cred.error) throw cred.error;
@@ -154,6 +154,7 @@ async function arReload(quiet) {       // quiet = live update, see arLive
     arItems = items; arNotes = notes; arReceipts = rec.data || []; arCredits = cred.data || [];
     if (prom.error) console.warn('[receivables] promises', prom.error.message);
     arPromises = prom.data || [];
+    await arLoadProcs(items);
     if (quiet && document.getElementById('arList')) await arRefreshList(); else arRender();
   } catch (e) {
     console.error('[receivables]', e);
@@ -292,6 +293,67 @@ function arPromise(i) {
   const what = rows.map(x => x.tasks ? x.tasks.name : '').filter(Boolean).join(', ');
   return `<div class="ar-sub${late.toISOString().slice(0, 10) < arToday() ? ' ar-late' : ''}" title="Sent before payment: ${arEsc(what)}">Check${p.check_no ? ' ' + arEsc(p.check_no) : ''} promised ${arDate(p.promised_on)}${arCanPromise() ? ` <button class="ar-link" onclick="arPromiseEdit('${i.item_id}')">Edit</button>` : ''}</div>`;
 }
+// Procedures (cat 42/44) billed on open invoices of C.O.D. jobs that haven't gone out
+// yet: these get a "Send on promise" link on the invoice. Same record as the tag on
+// the job's Tasks tab.
+let arProcs = [];
+async function arLoadProcs(items) {
+  const docs = [...new Set((items || []).filter(arIsInv).map(i => i.doc_number).filter(Boolean))];
+  if (!docs.length) { arProcs = []; return; }
+  const { data, error } = await sb.from('tasks').select('id,project_id,name,task_num,peachtree_inv,invoice_id')
+    .eq('status', 'billed').in('sales_category', ['42', '44']).in('peachtree_inv', docs);
+  if (error) { console.warn('[receivables] procedures', error.message); arProcs = []; return; }
+  arProcs = (data || []).filter(t => typeof jhHold !== 'function' || jhHold(t.project_id));
+}
+function arProcRows(i) {
+  if (!arIsInv(i) || !i.project_id) return [];
+  const done = new Set(arPromises.map(x => x.task_id));
+  return arProcs.filter(t => t.project_id === i.project_id && !done.has(t.id)
+    && (i.item_type === 'invoice' ? (t.invoice_id === i.item_id || (!t.invoice_id && t.peachtree_inv === i.doc_number)) : t.peachtree_inv === i.doc_number));
+}
+function arSendLink(i) {
+  if (!arCanPromise() || !arProcRows(i).length) return '';
+  return `<div><button class="ar-link" title="A procedure on this invoice can go out before payment, on a promised check" onclick="arSendOpen('${i.item_id}')">Send on promise</button></div>`;
+}
+function arSendOpen(itemId) {
+  const i = arItems.find(x => x.item_id === itemId), procs = i ? arProcRows(i) : [];
+  if (!procs.length) return;
+  const p = arPromiseRows(i)[0];   // a check already promised on this invoice: start from it
+  document.getElementById('jhRelModal')?.remove();
+  const m = document.createElement('div');
+  m.id = 'jhRelModal'; m.className = 'jh-modal-bg';
+  m.onclick = ev => { if (ev.target === m) m.remove(); };
+  m.innerHTML = `<div class="jh-modal">
+    <div class="jh-modal-t">Send on a promised check · ${arEsc(i.doc_number)}</div>
+    <div class="jh-modal-s"><b>${arEsc(i.client_name || '')}</b>${i.job_number ? ' · Job ' + arEsc(i.job_number) : ''} · $${arFmt(arC(i.balance))} unpaid. The invoice stays open. Reports on the job still wait until everything is paid.</div>
+    <div class="jh-f">Procedures to send now
+      ${procs.sort((a, b) => (a.task_num || 0) - (b.task_num || 0)).map(t => `<label style="font-weight:400;color:var(--text);display:flex;gap:7px;align-items:center"><input type="checkbox" class="arSendT" value="${t.id}" checked> ${t.task_num ? '#' + t.task_num + ' ' : ''}${arEsc(t.name)}</label>`).join('')}</div>
+    <label class="jh-f">Check number<input id="arSendCk" type="text" maxlength="40" value="${arEsc(p ? p.check_no || '' : '')}"></label>
+    <label class="jh-f">Promised by<input id="arSendDt" type="date" value="${arEsc(p ? p.promised_on : '')}"></label>
+    <label class="jh-f">Note<input id="arSendNote" type="text" maxlength="300" placeholder="Who promised it, how"></label>
+    <div class="jh-modal-b"><span class="jh-sp"></span>
+      <button class="btn btn-ghost" onclick="document.getElementById('jhRelModal').remove()">Cancel</button>
+      <button class="btn btn-primary" onclick="arSendSave('${itemId}')">Release to send</button></div></div>`;
+  document.body.appendChild(m);
+  document.getElementById('arSendCk').focus();
+}
+async function arSendSave(itemId) {
+  if (!arCanPromise()) { toast('⚠ You need the Record Payments permission'); return; }
+  const i = arItems.find(x => x.item_id === itemId);
+  const ids = [...document.querySelectorAll('.arSendT:checked')].map(x => x.value);
+  const ck = document.getElementById('arSendCk').value.trim(), dt = document.getElementById('arSendDt').value;
+  const note = document.getElementById('arSendNote').value.trim();
+  if (!i || !ids.length) { toast('⚠ Check at least one procedure'); return; }
+  if (!dt) { toast('⚠ Enter the date the check was promised by'); return; }
+  const rows = ids.map(id => ({ task_id: id, project_id: i.project_id, doc_number: i.doc_number,
+    invoice_id: i.item_type === 'invoice' ? i.item_id : null, check_no: ck || null, promised_on: dt, note: note || null }));
+  const { error } = await sb.from('task_releases').insert(rows);
+  if (error) { toast('⚠ Not saved: ' + error.message); return; }
+  document.getElementById('jhRelModal')?.remove();
+  if (typeof jhStale === 'function') jhStale();   // job tags turn amber
+  toast(`Released: OK to send ${ids.length} procedure${ids.length !== 1 ? 's' : ''}`);
+  await arReload(true);
+}
 function arPromiseEdit(itemId) {
   const i = arItems.find(x => x.item_id === itemId), rows = i ? arPromiseRows(i) : [];
   if (!rows.length) return;
@@ -370,7 +432,7 @@ function arAgingHtml() {
             const part = arIsInv(i) && bal !== arC(i.original_amount) ? `<div class="ar-sub">of ${arFmt(arC(i.original_amount))}</div>` : '';
             const late = arIsInv(i) && i.due_date && i.due_date < arToday();
             return `<tr>
-              <td class="ar-doc">${arEsc(arLabel(i))}${arPromise(i)}</td>
+              <td class="ar-doc">${arEsc(arLabel(i))}${arPromise(i)}${arSendLink(i)}</td>
               <td>${arDate(i.doc_date)}</td>
               <td>${arRef(i)}</td>
               <td>${arEsc(i.terms || '')}${late ? `<div class="ar-sub ar-late">due ${arDate(i.due_date)}</div>` : ''}</td>

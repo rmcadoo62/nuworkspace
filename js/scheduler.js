@@ -1747,26 +1747,27 @@ function syncSchedScroll() {
   const labels  = document.getElementById('schedRowLabels');
   if (!hScroll || !cScroll) return;
 
-  // Two-way scroll sync between sidebar (labels) and main canvas.
-  // Guard prevents feedback loops: when we programmatically set scrollTop on
-  // one element, its onscroll fires async — the flag swallows that echo.
-  let _syncing = false;
-  const withSync = (fn) => {
-    if (_syncing) return;
-    _syncing = true;
-    fn();
-    requestAnimationFrame(() => { _syncing = false; });
+  // Scroll sync between sidebar (labels) and main canvas.
+  // Only the pane the user is actually scrolling (the "driver") moves the
+  // other one. The follower never pushes back — when it did, it cancelled the
+  // browser's smooth scrolling and the grid stalled short of the top/bottom.
+  let _driver = cScroll;
+  const drivenByCanvas = () => { _driver = cScroll; };
+  const drivenByLabels = () => { _driver = labels; };
+
+  cScroll.onwheel = cScroll.ontouchstart = cScroll.onpointerdown = cScroll.onkeydown = drivenByCanvas;
+  cScroll.onscroll = () => {
+    hScroll.scrollLeft = cScroll.scrollLeft;
+    if (labels && _driver === cScroll) labels.scrollTop = cScroll.scrollTop;
   };
 
-  cScroll.onscroll = () => withSync(() => {
-    hScroll.scrollLeft = cScroll.scrollLeft;
-    if (labels) labels.scrollTop = cScroll.scrollTop;
-  });
-
   if (labels) {
-    labels.onscroll = () => withSync(() => {
-      cScroll.scrollTop = labels.scrollTop;
-    });
+    // Match the grid's horizontal scrollbar so the last rows line up too
+    labels.style.paddingBottom = (cScroll.offsetHeight - cScroll.clientHeight) + 'px';
+    labels.onwheel = labels.ontouchstart = labels.onpointerdown = labels.onkeydown = drivenByLabels;
+    labels.onscroll = () => {
+      if (_driver === labels) cScroll.scrollTop = labels.scrollTop;
+    };
   }
   const range = getSchedRange();
   const dayW  = getEffectiveDayW(schedZoom, getSchedRange().days);
