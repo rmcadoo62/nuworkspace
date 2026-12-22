@@ -450,14 +450,33 @@ function _vacEmail(ids, subject, lines) {
   } catch (e) { console.warn('[vacation] email notice failed', e); }
 }
 
+// ── Half-day vacation ──
+// vacation_requests.half_day is null (full days), 'am' or 'pm'. Half days are
+// always a single date. Times match the Scheduler's AM / PM quick-fill.
+const VAC_HALF = {
+  am: { label: 'morning',   start: '08:00', end: '12:00' },
+  pm: { label: 'afternoon', start: '12:00', end: '17:00' },
+};
+// "3 days", "1 day" or "½ day, afternoon"
+function vacDaysText(r) {
+  const days = vacationWorkdays(r.start_date, r.end_date);
+  if (VAC_HALF[r.half_day] && days > 0) return '½ day, ' + VAC_HALF[r.half_day].label;
+  return days + ' day' + (days !== 1 ? 's' : '');
+}
+// "Dec 22, 2026 → Dec 24, 2026" or "Dec 22, 2026, ½ day afternoon"
+function vacRangeText(r, fmt) {
+  const half = VAC_HALF[r.half_day];
+  return half ? `${fmt(r.start_date)}, ½ day ${half.label}` : `${fmt(r.start_date)} → ${fmt(r.end_date)}`;
+}
+
 // Plain-text lines describing a request, for emails.
 function _vacEmailLines(req, empName) {
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  const days = vacationWorkdays(req.start_date, req.end_date);
+  const half = VAC_HALF[req.half_day];
   const lines = [
     'Employee: ' + empName,
-    'Dates: ' + fmtD(req.start_date) + ' → ' + fmtD(req.end_date),
-    'Workdays: ' + days,
+    (half ? 'Date: ' : 'Dates: ') + vacRangeText(req, fmtD),
+    'Workdays: ' + (half ? '½' : vacationWorkdays(req.start_date, req.end_date)),
   ];
   if (req.notes) lines.push('Notes: ' + req.notes);
   return lines;
@@ -3141,10 +3160,11 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
 
   // Vacation requests: approved = planned, pending/hr_review = pending
   const reqDays = {};
+  const reqHalf = {}; // day -> 'am' | 'pm' when the request is a half day
   if (sb) {
     try {
       const { data } = await sb.from('vacation_requests')
-        .select('start_date,end_date,status')
+        .select('*')
         .eq('employee_id', empId)
         .in('status', ['approved', 'pending', 'hr_review'])
         .lte('start_date', ymd(new Date(end.getTime() - 86400000)))
@@ -3154,7 +3174,10 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
         const e = new Date(r.end_date + 'T00:00:00');
         while (d <= e) {
           const k = ymd(d);
-          if (r.status === 'approved' || !reqDays[k]) reqDays[k] = r.status === 'approved' ? 'planned' : 'pending';
+          if (r.status === 'approved' || !reqDays[k]) {
+            reqDays[k] = r.status === 'approved' ? 'planned' : 'pending';
+            reqHalf[k] = r.half_day || null;
+          }
           d.setDate(d.getDate() + 1);
         }
       });
@@ -3260,8 +3283,9 @@ async function renderTimeOffYearGrid(empId, range, info, opts) {
       } else if (reqDays[k] && !weekend) {
         const planned = reqDays[k] === 'planned';
         style = cellBase + `background:transparent;color:#3a7fd4;border:1.5px ${planned ? 'solid' : 'dashed'} ${planned ? '#3a7fd4' : 'rgba(58,127,212,0.55)'};`;
-        txt = planned ? 'V' : '';
-        tip += ' — Vacation ' + (planned ? 'approved' : 'requested, waiting on approval');
+        const half = VAC_HALF[reqHalf[k]];
+        txt = planned ? (half ? '½' : 'V') : '';
+        tip += ' — Vacation ' + (half ? '(½ day, ' + half.label + ') ' : '') + (planned ? 'approved' : 'requested, waiting on approval');
       }
       const drops = dropsByDay[k];
       let dropBadge = '';
@@ -3681,7 +3705,6 @@ function renderVacReqList(empId) {
 
   const rows = requests.map(r => {
     const { color: sc, label: sl } = vacStatusMeta(r);
-    const days = vacationWorkdays(r.start_date, r.end_date);
     const open = r.status === 'pending' || r.status === 'hr_review';
     // HR acts on hr_review (not their own); supervisors/managers act on pending.
     const reqEmp = employees.find(e => e.id === r.employee_id);
@@ -3692,8 +3715,8 @@ function renderVacReqList(empId) {
     <div data-req-id="${r.id}" style="display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--bg)">
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <div style="font-size:13px;font-weight:600;color:var(--text)">${fmtD(r.start_date)} → ${fmtD(r.end_date)}</div>
-          <span style="font-size:10px;color:var(--muted)">${days} day${days !== 1 ? 's' : ''}</span>
+          <div style="font-size:13px;font-weight:600;color:var(--text)">${r.half_day ? fmtD(r.start_date) : fmtD(r.start_date) + ' → ' + fmtD(r.end_date)}</div>
+          <span style="font-size:10px;color:var(--muted)">${vacDaysText(r)}</span>
           <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;background:${sc}22;color:${sc};border:1px solid ${sc}44">${sl}</span>
         </div>
         ${r.notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${r.notes}</div>` : ''}
@@ -3739,13 +3762,22 @@ function openVacationRequestForm(empId) {
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
       <div>
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:4px">Start Date</div>
-        <input type="date" id="vacStart-${empId}" value="${today}"
+        <input type="date" id="vacStart-${empId}" value="${today}" onchange="vacHalfChanged('${empId}')"
           style="background:var(--surface);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;color:var(--text);font-family:'DM Sans',sans-serif;outline:none;color-scheme:light">
       </div>
       <div>
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:4px">End Date</div>
         <input type="date" id="vacEnd-${empId}" value="${today}"
           style="background:var(--surface);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;color:var(--text);font-family:'DM Sans',sans-serif;outline:none;color-scheme:light">
+      </div>
+      <div>
+        <div style="font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:4px">Time Off</div>
+        <select id="vacHalf-${empId}" onchange="vacHalfChanged('${empId}')"
+          style="background:var(--surface);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;color:var(--text);font-family:'DM Sans',sans-serif;outline:none">
+          <option value="">Full day</option>
+          <option value="am">½ day, morning</option>
+          <option value="pm">½ day, afternoon</option>
+        </select>
       </div>
       <div style="flex:1;min-width:180px">
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:4px">Notes (optional)</div>
@@ -3761,6 +3793,17 @@ function openVacationRequestForm(empId) {
     </div>
   </div>`;
   el.insertAdjacentHTML('afterbegin', formHtml);
+}
+
+// A half day is one date, so End Date follows Start Date and is locked.
+function vacHalfChanged(empId) {
+  const half  = document.getElementById('vacHalf-'  + empId);
+  const start = document.getElementById('vacStart-' + empId);
+  const end   = document.getElementById('vacEnd-'   + empId);
+  if (!half || !start || !end) return;
+  end.disabled = !!half.value;
+  end.style.opacity = half.value ? '0.5' : '';
+  if (half.value) end.value = start.value;
 }
 
 function cancelVacationForm(empId) {
@@ -3804,7 +3847,8 @@ async function deleteVacationRequest(reqId, empId) {
 
 async function submitVacationRequest(empId) {
   const startDate = document.getElementById('vacStart-' + empId)?.value;
-  const endDate   = document.getElementById('vacEnd-'   + empId)?.value;
+  const halfDay   = document.getElementById('vacHalf-'  + empId)?.value || null;
+  const endDate   = halfDay ? startDate : document.getElementById('vacEnd-' + empId)?.value;
   const notes     = document.getElementById('vacNotes-' + empId)?.value.trim() || null;
 
   if (!startDate || !endDate) { toast('⚠ Please enter start and end dates'); return; }
@@ -3822,6 +3866,8 @@ async function submitVacationRequest(empId) {
     status:        'pending',
     approver_id:   emp.approverId || null,
   };
+
+  if (halfDay) row.half_day = halfDay;
 
   // Two-step approval: HR reviews first, then the supervisor. If nobody else
   // holds HR Review Time Off (or the requester is the only one), the request
@@ -3842,7 +3888,7 @@ async function submitVacationRequest(empId) {
   // Notify whoever acts next: HR reviewers for hr_review, otherwise the
   // employee's Supervisor/Approver (or Approve All holders if none is set).
   const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  const preview = `${emp.name} requested vacation: ${fmtD(startDate)} → ${fmtD(endDate)}||empId:${empId}`;
+  const preview = `${emp.name} requested vacation: ${vacRangeText(row, fmtD)}||empId:${empId}`;
   const notifyIds = row.status === 'hr_review' ? hrIds : _vacSupervisorNotifyIds(emp);
 
   if (sb && notifyIds.length > 0) {
@@ -3916,7 +3962,7 @@ async function approveVacationRequest(reqId, empId) {
         if (hrErr) { toast('⚠ Error approving request: ' + hrErr.message); console.error('vacation HR approve error:', hrErr); return; }
       } catch(e) { toast('⚠ Error approving request'); console.error('vacation HR approve exception:', e); return; }
       if (_cached) Object.assign(_cached, { status: 'pending' }, hrUpdate);
-      const range = `${fmtD0(req.start_date)} → ${fmtD0(req.end_date)}`;
+      const range = vacRangeText(req, fmtD0);
       const sup = emp.approverId && employees.find(e => e.id === emp.approverId);
       const lines = _vacEmailLines(req, emp.name);
       await _vacNotify(_vacSupervisorNotifyIds(emp), `${emp.name} requested vacation (HR approved): ${range}||empId:${empId}`,
@@ -3954,14 +4000,15 @@ async function approveVacationRequest(reqId, empId) {
   let scheduleOk = false;
   let scheduleErrMsg = '';
   if (req) {
+    const half = VAC_HALF[req.half_day];
     const blockRow = {
       id:             'vac_' + reqId,
       row_id:         'emp_' + empId,
       cat:            '__emp__',
       start_date:     req.start_date,
       end_date:       req.end_date,
-      start_time:     null,
-      end_time:       null,
+      start_time:     half ? half.start : null,
+      end_time:       half ? half.end : null,
       label:          emp.name + ' — Vacation',
       proj_id:        null,
       task_id:        null,
@@ -3991,8 +4038,8 @@ async function approveVacationRequest(reqId, empId) {
             projId:       null,
             taskId:       null,
             flag:         null,
-            startTime:    null,
-            endTime:      null,
+            startTime:    blockRow.start_time,
+            endTime:      blockRow.end_time,
           });
         }
       }
@@ -4013,7 +4060,7 @@ async function approveVacationRequest(reqId, empId) {
         from_name:     currentEmployee?.name || 'Manager',
         from_initials: currentEmployee?.initials || 'M',
         from_color:    currentEmployee?.color || '#888',
-        preview:       `✓ Your vacation (${fmtD(req.start_date)} → ${fmtD(req.end_date)}) has been approved`,
+        preview:       `✓ Your vacation (${vacRangeText(req, fmtD)}) has been approved`,
         is_read:       false,
         created_at:    new Date().toISOString(),
       });
@@ -4113,7 +4160,7 @@ async function confirmRejectVacation(reqId, empId) {
         from_name:     currentEmployee?.name || 'Manager',
         from_initials: currentEmployee?.initials || 'M',
         from_color:    currentEmployee?.color || '#888',
-        preview:       `✗ Your vacation request (${fmtD(req.start_date)} → ${fmtD(req.end_date)}) was not approved${note ? ': ' + note : ''}`,
+        preview:       `✗ Your vacation request (${vacRangeText(req, fmtD)}) was not approved${note ? ': ' + note : ''}`,
         is_read:       false,
         created_at:    new Date().toISOString(),
       });

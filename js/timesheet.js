@@ -1134,7 +1134,7 @@ async function _renderApprovalsVacationTab() {
     let others = [];
     try {
       const [reqRes, blkRes] = await Promise.all([
-        sb.from('vacation_requests').select('id,employee_id,start_date,end_date,status')
+        sb.from('vacation_requests').select('*')
           .in('status', ['approved', 'pending', 'hr_review'])
           .lte('start_date', maxEnd).gte('end_date', minStart),
         sb.from('schedule_blocks').select('id,emp_id,emp_event_type,start_date,end_date')
@@ -1142,7 +1142,7 @@ async function _renderApprovalsVacationTab() {
           .lte('start_date', maxEnd).gte('start_date', lookbackStr),
       ]);
       const STATUS_LBL = { approved: 'vacation', pending: 'requested', hr_review: 'requested' };
-      (reqRes.data || []).forEach(x => others.push({ src: x.id, emp: x.employee_id, s: x.start_date, e: x.end_date, what: STATUS_LBL[x.status], pending: x.status !== 'approved' }));
+      (reqRes.data || []).forEach(x => others.push({ src: x.id, emp: x.employee_id, s: x.start_date, e: x.end_date, what: STATUS_LBL[x.status] + (VAC_HALF[x.half_day] ? ', ' + VAC_HALF[x.half_day].label : ''), pending: x.status !== 'approved' }));
       const BLK_LBL = { vacation: 'vacation', sick: 'sick', ooo: 'out of office' };
       (blkRes.data || []).forEach(b => {
         if (String(b.id).startsWith('vac_')) return;
@@ -1179,7 +1179,6 @@ async function _renderApprovalsVacationTab() {
 
   const buildRow = (r, showActions) => {
     const { color: sc, label: sl } = vacStatusMeta(r);
-    const days = vacationWorkdays(r.start_date, r.end_date);
     const reqEmp = employees.find(e => e.id === r.employee_id);
     return `
     <div data-req-id="${r.id}" style="display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--bg)">
@@ -1187,8 +1186,8 @@ async function _renderApprovalsVacationTab() {
       <div style="flex:1;min-width:0">
         <div style="font-size:13px;font-weight:600;color:var(--text)">${r.employee_name}</div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px">
-          <div style="font-size:12px;color:var(--muted)">${fmtD(r.start_date)} → ${fmtD(r.end_date)}</div>
-          <span style="font-size:10px;color:var(--muted)">${days} day${days!==1?'s':''}</span>
+          <div style="font-size:12px;color:var(--muted)">${r.half_day ? fmtD(r.start_date) : fmtD(r.start_date) + ' → ' + fmtD(r.end_date)}</div>
+          <span style="font-size:10px;color:var(--muted)">${vacDaysText(r)}</span>
           <span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px;background:${sc}22;color:${sc};border:1px solid ${sc}44">${sl}</span>
         </div>
         ${r.notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${r.notes}</div>` : ''}
