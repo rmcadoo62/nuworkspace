@@ -425,7 +425,7 @@ function arAgingHtml() {
           ${arCanReceive() && c.id ? `<button class="btn ar-btn-green ar-btn-sm" onclick="arReceive('${c.id}')">Receive Money</button>` : ''}
         </div>
         <div class="ar-scroll"><table class="ar-table">
-          <colgroup><col style="width:130px"><col style="width:74px"><col style="width:180px"><col style="width:102px"><col style="width:92px"><col style="width:92px"><col style="width:92px"><col style="width:92px"><col></colgroup>
+          <colgroup><col style="width:130px"><col style="width:86px"><col style="width:180px"><col style="width:102px"><col style="width:92px"><col style="width:92px"><col style="width:92px"><col style="width:92px"><col></colgroup>
           <thead><tr><th>Invoice</th><th>Date</th><th>Job / PO</th><th>Terms</th>${AR_BUCKETS.map(b => `<th class="n">${b}</th>`).join('')}<th>Follow-up</th></tr></thead>
           <tbody>${c.items.map(i => {
             const k = arBucket(i.doc_date), bal = arC(i.balance), n = arItemNotes(i)[0], cnt = arItemNotes(i).length;
