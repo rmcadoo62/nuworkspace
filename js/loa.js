@@ -239,6 +239,9 @@ const LOA_COLS = [
       return s.last_cal_in_house && !a.cal_vendor_id ? 'NU Labs (in-house)' : lVendorShort(a.cal_vendor_id) + ' ' + lVendorName(a.cal_vendor_id); },
     print: a => { const s = loaStatus[a.asset_id] || {};
       return s.out_for_cal ? lVendorName(s.out_for_cal_vendor_id) : (s.last_cal_in_house && !a.cal_vendor_id ? 'NU Labs (in-house)' : lVendorName(a.cal_vendor_id)); } },
+  // Off unless picked in Columns (Scott, Dec 22). No 🔍 box: "active" would also match "Inactive"; use the Status dropdown.
+  { key: 'status', label: 'Status', width: 90, min: 60, sort: 'status', filter: false, defaultHidden: true,
+    text: a => LOA_STATUS[a.status] || 'Active' },
   { key: 'oos', label: '', width: 110, fixed: 'right', resizable: false, filter: false },
 ];
 const loaTT = TT.define('loa', LOA_COLS, () => renderLoaPanel());
@@ -412,6 +415,7 @@ function _renderLoaPanel(wrap) {
         case 'last_cal':     return `<td class="loa-mono">${lFmt(s.last_cal_date)}</td>`;
         case 'next_due':     return `<td>${dueCell}</td>`;
         case 'vendor':       return `<td title="${lEsc(lVendorName(a.cal_vendor_id))}">${lEsc(vend)}</td>`;
+        case 'status':       return `<td>${LOA_STATUS[a.status] || 'Active'}</td>`;
         case 'oos':          return `<td>${a.status === 'out_of_service' ? '<span class="loa-oos">Inactive</span>' : ''}</td>`;
       }
       return '<td></td>';
@@ -1272,14 +1276,13 @@ function printLoaList() {
   const title = only('out') ? 'Out for Calibration' : only('overdue') ? 'Overdue Calibrations'
     : dueF.size && !dueF.has('out') ? 'Calibrations Due' : 'List of Apparatus';
   const now = new Date();
-  // Same columns, same order as on screen (Asset ID first), plus Status.
+  // Same columns, same order as on screen (Asset ID first).
   const pcols = _loaPrintCols();
   const mono = new Set(['asset_id', 'serial_no', 'last_cal', 'next_due']);
   const rows = list.map(a => {
     const st = lDueState(a);
     return `<tr class="${st === 'overdue' && !only('overdue') ? 'od' : ''}">` +
-      pcols.map(c => `<td${mono.has(c.key) ? ' class="m"' : ''}>${lEsc((c.print || c.text)(a) ?? '')}</td>`).join('') +
-      `<td class="n">${a.status === 'out_of_service' ? 'Inactive' : 'Active'}</td></tr>`;
+      pcols.map(c => `<td${mono.has(c.key) ? ' class="m"' : ''}>${lEsc((c.print || c.text)(a) ?? '')}</td>`).join('') + '</tr>';
   }).join('');
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${lEsc(title)}</title><style>
     @page{size:letter landscape;margin:0.4in}
@@ -1290,12 +1293,12 @@ function printLoaList() {
     th{background:#e6e6e6;font-size:8px;text-transform:uppercase;letter-spacing:.3px;text-align:left;padding:4px 5px;border:1px solid #999}
     td{padding:3px 5px;border:1px solid #bbb;vertical-align:top} tr{page-break-inside:avoid}
     tbody tr:nth-child(even) td{background:#f6f6f6} td.m{font-family:'Courier New',monospace;white-space:nowrap}
-    tr.od td{font-weight:bold} td.n{white-space:nowrap}
+    tr.od td{font-weight:bold}
     .key{font-size:9px;color:#333;margin-top:6px}
   </style></head><body>
     <div class="hd"><div><h1>NU Laboratories — ${lEsc(title)}</h1><div class="f">${lEsc(_loaSelected.size ? 'Selected items only · ' + _loaFilterSummary() : _loaFilterSummary())}</div></div>
       <div class="r">${list.length} item${list.length !== 1 ? 's' : ''}<br>Printed ${lFmt(lToday())} ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</div></div>
-    <table><thead><tr>${pcols.map(c => '<th>' + lEsc(c.label) + '</th>').join('')}<th>Status</th></tr></thead>
+    <table><thead><tr>${pcols.map(c => '<th>' + lEsc(c.label) + '</th>').join('')}</tr></thead>
     <tbody>${rows}</tbody></table>
     ${!only('overdue') && list.some(a => lDueState(a) === 'overdue') ? '<div class="key"><b>Bold</b> = overdue</div>' : ''}
   </body></html>`;
@@ -1313,9 +1316,8 @@ function printLoaList() {
 // The printed columns as rows of text — shared by the clipboard copy.
 function _loaReportRows(list) {
   const pcols = _loaPrintCols();
-  const head = [...pcols.map(c => c.label), 'Status'];
-  const body = list.map(a => [...pcols.map(c => (c.print || c.text)(a)),
-    a.status === 'out_of_service' ? 'Inactive' : 'Active'].map(v => v == null ? '' : String(v)));
+  const head = pcols.map(c => c.label);
+  const body = list.map(a => pcols.map(c => (c.print || c.text)(a)).map(v => v == null ? '' : String(v)));
   return { head, body };
 }
 

@@ -11,7 +11,8 @@
 // Used by: LOA (js/loa.js). Nothing else uses it yet.
 //
 // Column defs: { key, label, width, min?, fixed?: 'left'|'right', resizable?: false, filter?: false,
-//                text?: row => string  (what the filter matches against) }
+//                text?: row => string  (what the filter matches against),
+//                defaultHidden?: true  (off until the person turns it on) }
 // Columns with `fixed` can't be hidden or moved. The caller renders headers/cells;
 // this file supplies the colgroup, resizer handles, filter row and popover.
 
@@ -46,7 +47,13 @@ const TT = {
     const saved = this._load(id, 'order', []).filter(k => keys.includes(k));
     return [...saved, ...keys.filter(k => !saved.includes(k))];
   },
-  hidden(id) { return new Set(this._load(id, 'hidden', [])); },
+  // 'hidden' = columns turned off; 'shown' = defaultHidden columns turned on. Kept apart so a new
+  // defaultHidden column also starts off for people who already have a saved layout.
+  hidden(id) {
+    const hid = new Set(this._load(id, 'hidden', [])), shown = this._load(id, 'shown', []);
+    this._t[id].defs.forEach(c => { if (c.defaultHidden && !shown.includes(c.key)) hid.add(c.key); });
+    return hid;
+  },
   isVisible(id, key) {
     const c = this._t[id].defs.find(d => d.key === key);
     return !!c && (c.fixed || !this.hidden(id).has(key));
@@ -80,10 +87,11 @@ const TT = {
       delete this._t[id].filters[key];                                 // a hidden column's filter goes with it
     }
     this._save(id, 'hidden', [...hid]);
+    this._save(id, 'shown', this._t[id].defs.filter(c => c.defaultHidden && !hid.has(c.key)).map(c => c.key));
     this._t[id].onChange();
   },
   reset(id) {
-    ['order', 'hidden', 'widths'].forEach(w => { try { localStorage.removeItem(this._key(id, w)); } catch (e) {} });
+    ['order', 'hidden', 'shown', 'widths'].forEach(w => { try { localStorage.removeItem(this._key(id, w)); } catch (e) {} });
     this._t[id].onChange();
   },
 
