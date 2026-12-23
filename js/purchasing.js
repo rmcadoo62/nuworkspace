@@ -16,6 +16,10 @@
 // Who can do what
 //   employees.can_purchase / purchase_limit / purchase_approver_id (employee card)
 //   approve_purchases — Approve PRs (never your own: the database refuses)
+//                       Only up to the approver's own limit (Dec 23, 2026 — migration
+//                       2026-12-23_purchasing_approver_limit.sql). Over it, the PR goes straight
+//                       to that person's PR Approver: Obi → Scott up to $500, else Jordan.
+//                       The database picks the approver on submit; pRouteApprover only previews it.
 //   view_purchases    — Accounting → Purchases (all PRs/POs)
 //   bill_purchases    — Bill & Close POs (Linda)
 //                       Also: who gets the "with Accounting" notices, and who marks a prepay PO paid.
@@ -109,6 +113,21 @@ function pMe() { return (typeof currentEmployee !== 'undefined' && currentEmploy
 function pEmp(id) { return (typeof employees !== 'undefined' ? employees : []).find(e => e.id === id) || null; }
 function pEmpName(id) { return pEmp(id)?.name || ''; }
 function pFirst(id) { return (pEmpName(id) || '').split(' ')[0]; }
+function pLimitOf(id) { return Number(pEmp(id)?.purchaseLimit || 0); }
+// Who a request of this size goes to: up the PR Approver chain to the first person whose
+// own limit covers it. Same rule as purchase_route_approver() in the database.
+function pRouteApprover(requesterId, total) {
+  const seen = new Set([requesterId]);
+  let id = pEmp(requesterId)?.purchaseApproverId || null;
+  while (id && !seen.has(id)) {
+    const e = pEmp(id);
+    if (!e || e.isActive === false) return null;
+    if (total <= pLimitOf(id) && (typeof _empRoleCan !== 'function' || _empRoleCan(e, 'approve_purchases'))) return id;
+    seen.add(id);
+    id = e.purchaseApproverId || null;
+  }
+  return null;
+}
 function pVendor(id) { return purVendors.find(v => v.id === id) || null; }
 function pType(id) { return purLineTypes.find(t => t.id === id) || null; }
 function pProject(id) { return (typeof projects !== 'undefined' ? projects : []).find(p => p.id === id) || null; }
@@ -441,6 +460,7 @@ function _purCanApprove() {
   const me = pMe(), po = _purWin?.po;
   if (!me || !po || pIsViewOnly() || po.status !== 'pending_approval') return false;
   if (po.requester_id === me.id) return false;
+  if (Number(po.total ?? _purTotal()) > pLimitOf(me.id)) return false;   // over the approver's own limit
   return pCan('approve_purchases');
 }
 function _purCanWork() {   // order / receive / close lines
@@ -508,9 +528,15 @@ function renderPurchaseWindow() {
     banner = `<div class="pur-banner info"><strong>Waiting on the vendor's quote.</strong> When it comes in, type the quoted price on every line
       (Price basis: Quoted) and the vendor quote #, then click <strong>Save</strong> — or <strong>Submit</strong> to send it on.</div>`;
   } else if (ed && po.status !== 'awaiting_quote' && requester) {
+    const first = requester.purchaseApproverId, firstLim = pLimitOf(first);
+    const upTo = first && firstLim > limit ? pRouteApprover(requester.id, firstLim) : null;
+    const above = first ? pRouteApprover(requester.id, firstLim + 0.01) : null;
+    const goesTo = !first ? '<strong>a PR Approver (none set yet)</strong>'
+      : upTo && above && above !== upTo ? `<strong>${pEsc(pEmpName(upTo))}</strong> up to ${pMoney(firstLim)}, and <strong>${pEsc(pEmpName(above))}</strong> above that`
+      : `<strong>${pEsc(pEmpName(above || upTo || first))}</strong>`;
     banner = `<div class="pur-banner info">${pEsc(po.requester_id === me?.id ? 'Your' : pFirst(po.requester_id) + '\'s')} limit is ${pMoney(limit)}.
       ${limit > 0 ? 'At or under it, this is approved straight away and gets a PO number.' : ''} Over it, it goes to
-      <strong>${pEsc(pEmpName(requester.purchaseApproverId) || 'a PR Approver (none set yet)')}</strong>.</div>`;
+      ${goesTo}.</div>`;
   }
 
   // header fields
@@ -895,19 +921,21 @@ async function purSubmit(dupOk) {
     pToast('✓ Approved — ' + (_purWin?.po.po_number || 'PO issued') + '. Print or email it to the vendor.');
     return;
   }
-  const approverId = requester?.purchaseApproverId || null;
-  if (!approverId) {
+  const firstApprover = requester?.purchaseApproverId || null;
+  if (!firstApprover) {
     pToast('⚠ ' + pMoney(total) + ' is over the ' + pMoney(limit) + ' limit and no PR Approver is set. Ask an admin to set one on the employee card.');
     return;
   }
-  const { error } = await sb.from('purchase_orders').update({ status: 'pending_approval', approver_id: approverId }).eq('id', id);
+  const { error } = await sb.from('purchase_orders').update({ status: 'pending_approval', approver_id: firstApprover }).eq('id', id);
   if (error) { pErr('Could not submit', error); await _purReload(id); return; }
   await _purReload(id);
   const p = _purWin?.po || po;
+  const approverId = p.approver_id || firstApprover;   // the database moves it up if it's over the first approver's limit
   await purNotify(approverId, `🛒 ${pEmpName(p.requester_id)} needs your approval: ${p.pr_number} — ${pVendor(p.vendor_id)?.name || ''} ${pMoney(total)}`, p.id,
     { subject: `Purchase request ${p.pr_number} needs your approval`,
       lines: [`${pEmpName(p.requester_id)} submitted ${p.pr_number} to ${pVendor(p.vendor_id)?.name || 'a vendor'} for ${pMoney(total)}.`,
-              `It is over their ${pMoney(limit)} limit, so it needs your approval.`] });
+              approverId === firstApprover ? `It is over their ${pMoney(limit)} limit, so it needs your approval.`
+                : `It is also over ${pEmpName(firstApprover)}'s ${pMoney(pLimitOf(firstApprover))} limit, so it came straight to you.`] });
   pToast('✓ Sent to ' + pEmpName(approverId) + ' for approval');
 }
 
@@ -1344,7 +1372,7 @@ async function renderApprovalsPurchasesTab() {
   const rows = data || [];
   window._cachedPendingPrCount = rows.length;
   content.innerHTML = `<div class="pur-appr">
-    <div class="pur-sub">Requests over someone's limit that name you as their PR Approver.</div>
+    <div class="pur-sub">Requests over someone's limit that need your approval.</div>
     ${rows.length ? rows.map(po => {
       const req = pEmp(po.requester_id), lim = Number(req?.purchaseLimit || 0);
       return `<div class="pur-card">

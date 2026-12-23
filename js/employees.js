@@ -2812,7 +2812,7 @@ function _empPurchasingToggle() {
     ? 'Purchase requests are turned off for this person.'
     : help.dataset.none
       ? 'No one has the Approve PRs permission yet — turn it on in Setup → Permissions, then pick an approver here.'
-      : 'Requests at or under the limit are approved automatically and get a PO number. Anything over goes to the PR Approver. Only people with the Approve PRs permission are listed.';
+      : 'Requests at or under the limit are approved automatically and get a PO number. Anything over goes to the PR Approver, or straight to that person\'s own PR Approver if it is over their limit too. Only people with the Approve PRs permission are listed.';
 }
 window._empPurchasingToggle = _empPurchasingToggle;
 
