@@ -40,7 +40,10 @@ function soHtml(projId) {
       <td class="c">${soEsc((t.quoteNum || '').trim() || info.quoteNumber)}</td><td class="n">${soNum(price(t))}</td></tr>`).join('');
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>Sales Order ${soEsc(proj.name)}</title><style>
-    @page{size:letter;margin:0.45in}
+    /* The margin is part of the page (.pg: side padding, plus top and bottom rows that repeat
+       on every sheet), so Chrome's Margins setting can't take it away. */
+    @page{size:letter;margin:0}
+    .pg>tbody>tr>td{padding:0 0.45in}.pg>thead td,.pg>tfoot td{height:0.45in;padding:0}
     *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
     body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:12px}
     table{width:100%;border-collapse:collapse}
@@ -59,6 +62,7 @@ function soHtml(projId) {
     .tot{width:50%;margin:-1px 0 0 auto;break-inside:avoid}.tot td{border:1px solid #333;padding:4px 8px}.tot td.n{width:32%}
     .tot tr:last-child td{background:#ccc;font-weight:700}
   </style></head><body>
+  <table class="pg"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
   <div class="top">
     <div class="co"><b>NU LABORATORIES, INC.</b><br>312 Old Allerton Road<br>Annandale, NJ&nbsp; 08801<div class="ph">Voice:&nbsp; (908)713-9300<br>Fax:&nbsp;&nbsp;&nbsp;&nbsp; (908)713-9001</div></div>
     <div><div class="big">SALES ORDER</div><table class="meta">
@@ -73,7 +77,7 @@ function soHtml(projId) {
     <tbody><tr><td>NUL Job #${soEsc(proj.name)}</td><td></td><td></td><td></td></tr>${rows}
     <tr><td style="height:${Math.max(12, 450 - tasks.length * 20)}px"></td><td></td><td></td><td></td></tr></tbody></table>
   <table class="tot"><tr><td>TOTAL ORDER AMOUNT</td><td class="n">${total}</td></tr></table>
-  </body></html>`;
+  </td></tr></tbody></table></body></html>`;
 }
 
 function soPrint(projId) {
