@@ -3391,7 +3391,7 @@ function renderProjStickyHeader(projId) {
       '<div class="credit-hold-checkbox-wrap" onclick="toggleCreditHold(\''+projId+'\')"><span>Credit Hold</span></div>')+
     jhChips(projId)+   // Need Updated PO, Bill When Complete, Send Reports After Paid (job-holds.js)
     '<div style="margin-left:auto;display:flex;gap:6px;flex-shrink:0">'+
-    
+    (typeof soButton === 'function' ? soButton(projId) : '')+   // temporary: sales-order.js
     ((typeof can === 'function' && can('delete_projects')) ? '<button class="info-edit-btn" onclick="confirmDeleteProject(\x27'+projId+'\x27)" style="color:var(--red);border-color:rgba(208,64,64,0.3)">&#x1F5D1; Delete</button>' : '')+
     '</div>';
 
