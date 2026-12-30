@@ -1261,6 +1261,16 @@
         </div>
       </div>
       <div class="modal-div"></div>
+      <div class="field">
+        <label class="field-label">Job Type</label>
+        <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:11px 13px;border:1.5px solid var(--border);border-radius:8px;background:var(--surface2)">
+          <input type="checkbox" id="projInternal" style="width:16px;height:16px;accent-color:var(--amber);cursor:pointer" />
+          <span style="font-size:13.5px;color:var(--text);font-weight:600">Internal project</span>
+        </label>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:7px;line-height:1.55">
+          For overhead work. Left out of billing and booking numbers and the In Progress and Stale reports. Everyone can still see it and charge time to it.
+        </div>
+      </div>
       <!-- Owner-only. Hidden entirely for everyone else — see openProjectModal(). -->
       <div class="field" id="projPrivateField" style="display:none">
         <label class="field-label">Visibility</label>
@@ -1614,7 +1624,7 @@
   <script src="js/auth.js?v=20261215c"></script>
   <script src="js/app.js"></script>
   <script src="js/pdf-viewer.js"></script>
-  <script src="js/projects.js?v=20261215"></script>
+  <script src="js/projects.js?v=20261230"></script>
   <script src="js/tasks.js?v=20261215c"></script>
   <script src="js/tasklog.js"></script>
   <script src="js/pay-rating.js?v=20261217c"></script>

@@ -1380,6 +1380,13 @@ function openProjectModal(){
   const teamField = document.getElementById('projTeamField');
   if (teamField) teamField.style.display = 'none';
 
+  const internalCheck = document.getElementById('projInternal');
+  if (internalCheck) internalCheck.checked = false;
+
+  // saveProject() leaves the button disabled after a successful save.
+  const createBtn = document.querySelector('#projectModal .btn-primary');
+  if (createBtn) { createBtn.disabled = false; createBtn.textContent = 'Create Project'; }
+
   buildSwatches(); buildEmojiGrid(); buildProjTeam();
   document.getElementById('projectModal').classList.add('open');
   setTimeout(()=>document.getElementById('projName').focus(),80);
@@ -1541,10 +1548,21 @@ async function saveProject() {
     }
   }
 
-  const row = { name, description: desc, color: pColor, emoji: pEmoji, is_private: pPrivate };
-  const saved = await dbInsert('projects', row);
-  if (!saved) {
-    toast('⚠ Could not save project — check connection');
+  const isInternal = !!document.getElementById('projInternal')?.checked;
+
+  // The id is made here and the row is NOT read back. Reading it back makes
+  // Postgres apply the "can you see it" rule before the creator is on a private
+  // project's roster, which rejects the whole insert (42501).
+  const saved = { id: crypto.randomUUID() };
+  const row = { id: saved.id, name, description: desc, color: pColor, emoji: pEmoji, is_private: pPrivate, is_internal: isInternal };
+  let saveErr = null;
+  try {
+    const { error } = await sb.from('projects').insert(row);
+    saveErr = error;
+  } catch (e) { saveErr = e; }
+  if (saveErr) {
+    console.error('insert projects', saveErr);
+    toast('⚠ Could not save project: ' + (saveErr.message || saveErr.code || 'unknown error'));
     if (btn) { btn.disabled = false; btn.textContent = 'Create Project'; }
     return;
   }
@@ -1577,7 +1595,9 @@ async function saveProject() {
     start_date: today, end_date: null,
   });
 
-  projects.push({ id: saved.id, name, color: pColor, emoji: pEmoji, desc, createdAt: new Date().toISOString().split('T')[0] });
+  // The realtime feed may have added it already while we were saving.
+  projects = projects.filter(p => p.id !== saved.id);
+  projects.push({ id: saved.id, name, color: pColor, emoji: pEmoji, desc, is_internal: isInternal, createdAt: new Date().toISOString().split('T')[0] });
   projectInfo[saved.id] = { po:'', contract:'', phase:'Waiting on TP Approval', status:'jobprep',
     startDate: today, endDate: '', tentativeTestDate: '', client:'', clientContact:'', clientEmail:'',
     clientPhone:'', billingType:'Fixed Fee', invoiced:'', remaining:'', notes:'', desc,
