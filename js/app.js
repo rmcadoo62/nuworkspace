@@ -109,7 +109,7 @@ function confirmDeleteProject(projId) {
   const proj = projects.find(p => p.id === projId);
   if (!proj) return;
   showConfirmModal(
-    'Are you sure you want to delete "' + proj.name + '"? This will permanently remove the project and ALL its tasks, expenses, and chatter. This cannot be undone.',
+    'Are you sure you want to delete "' + proj.name + '"? This is only for jobs opened by mistake. It permanently removes the job, its tasks and its chatter, and cannot be undone. If the job has hours, expenses, billing or other real work on it, nothing will be deleted.',
     () => deleteProject(projId)
   );
 }

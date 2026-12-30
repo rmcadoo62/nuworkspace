@@ -1112,22 +1112,26 @@ async function deleteProject(projId) {
   if (typeof can === 'function' && !can('delete_projects')) { if (typeof toast === 'function') toast('You don\u2019t have permission to delete projects'); return; }
   const proj = projects.find(p => p.id === projId);
   if (!proj) return;
-  if (sb) {
-    // A job with billed tasks can't be deleted (Dec 15, 2026): it would take the
-    // billed revenue and the invoice lines' tasks with it.
-    const { data: billed, error: bErr } = await sb.from('tasks').select('id')
-      .eq('project_id', projId).or('status.eq.billed,invoice_id.not.is.null').limit(1);
-    if (bErr) { toast('⚠ Could not check this job for billed tasks. Not deleted.', 'error'); return; }
-    if (billed && billed.length) { toast("🔒 This job has billed tasks and can't be deleted.", 'error'); return; }
-    // Delete in order: chatter_notifs, chatter, timesheets, expenses, tasks, project_info, project
-    await sb.from('chatter_notifs').delete().eq('proj_id', projId);
-    await sb.from('chatter').delete().eq('proj_id', projId);
-    await sb.from('expenses').delete().eq('project_id', projId);
-    await sb.from('tasks').delete().eq('project_id', projId);
-    await sb.from('project_info').delete().eq('project_id', projId);
-    const { error } = await sb.from('projects').delete().eq('id', projId);
-    if (error) { toast('⚠ Could not delete project'); return; }
+  // All or nothing, in the database (2026-12-30_delete_mistake_project.sql).
+  // Only for jobs opened by mistake: it refuses if anything real is attached.
+  if (!sb) { toast('⚠ Not connected. Nothing was deleted.'); return; }
+  let res = null, err = null;
+  try {
+    const { data, error } = await sb.rpc('delete_mistake_project', { p_id: projId });
+    res = data; err = error;
+  } catch (e) { err = e; }
+  if (err || !res) {
+    console.error('deleteProject', err);
+    showConfirmModal('"' + proj.name + '" was not deleted: ' + ((err && err.message) || 'no answer from the database') + '. Reload to check before trying again.',
+      () => {}, { title: 'Could Not Delete', btnTxt: 'OK' });
+    return;
   }
+  if (!res.deleted) {
+    showConfirmModal('"' + proj.name + '" has work on it, so it can\'t be deleted: ' + (res.blockers || []).join(', ') + '. Nothing was removed.',
+      () => {}, { title: "Can't Delete This Job", btnTxt: 'OK' });
+    return;
+  }
+  if (typeof logActivity === 'function') logActivity('projects', projId, proj.name, 'Project Deleted');
   // Remove from local stores
   projects = projects.filter(p => p.id !== projId);
   taskStore = taskStore.filter(t => t.proj !== projId);
