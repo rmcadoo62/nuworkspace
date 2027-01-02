@@ -3434,15 +3434,15 @@ function renderInvoicingPanel(projId) {
   const billedTotal = billedTasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
   const allTotal    = allTasks.reduce((s,t) => s + (t.fixedPrice||0), 0);
 
-  function taskRow(t, showMarkBtn) {
+  function taskRow(t, isReady) {
     const empM = employees.find(e => e.initials === t.assign) || {color:'#555'};
     // Ready to Bill table → show Completed Date; Already Billed → show Billed Date.
     // Fall back to t.due (the original due date) only if the corresponding field is missing,
     // so legacy rows still render something rather than a bare em-dash.
-    const dateStr = showMarkBtn
+    const dateStr = isReady
       ? (t.completedDate ? fmtShortDate(t.completedDate) : (t.due || '—'))
       : (t.billedDate    ? fmtShortDate(t.billedDate)    : (t.due || '—'));
-    const ptCell = showMarkBtn ? '' : (t.invoiceId ? `
+    const ptCell = isReady ? '' : (t.invoiceId ? `
       <td style="padding:4px 8px;font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--muted)">${t.peachtreeInv||''}</td>` : `
       <td onclick="event.stopPropagation()" style="padding:4px 8px">
         <input type="text" value="${t.peachtreeInv||''}"
@@ -3458,8 +3458,8 @@ function renderInvoicingPanel(projId) {
       <td style="font-size:11px;color:var(--muted);font-family:'JetBrains Mono',monospace">${dateStr}</td>
       ${ptCell}
       <td>
-        ${showMarkBtn
-          ? `<button class="inv-mark-btn" onclick="markTaskBilled('${t._id}','${projId}')">Mark Billed</button>`
+        ${isReady
+          ? ''
           : (t.invoiceId ? '' : `<button class="inv-mark-btn" style="color:var(--red);border-color:rgba(224,92,92,0.3)" onclick="confirmUnbillTask('${t._id}','${projId}')">&#x21A9; Undo Bill</button>`)}
       </td>
     </tr>`;
@@ -3710,29 +3710,6 @@ async function unBillTask(taskId, projId) {
   renderProjSummary(projId);
   renderBillingQueue();
 }
-
-async function markTaskBilled(taskId, projId) {
-  const t = taskStore.find(x => x._id === taskId);
-  if (!t) return;
-  const today = new Date().toISOString().split('T')[0];
-  t.status = 'billed';
-  if (!t.billedDate)    { t.billedDate    = today; }
-  if (!t.completedDate) { t.completedDate = today; }
-  if (sb) {
-    const { error } = await sb.from('tasks').update({ status: 'billed' }).eq('id', taskId);
-    if (error) console.error('markTaskBilled status', error);
-    const { error: e2 } = await sb.from('tasks').update({
-      billed_date:    t.billedDate,
-      completed_date: t.completedDate,
-    }).eq('id', taskId);
-    if (e2) console.error('markTaskBilled dates (run SQL migration):', e2.message);
-  }
-  renderInvoicingPanel(projId);
-  renderTasksPanel(projId);
-  renderProjSummary(projId);
-}
-
-
 
 // ===== HOURS CHARGED PER TASK =====
 // ===== HOURS CHARGED PER TASK =====
